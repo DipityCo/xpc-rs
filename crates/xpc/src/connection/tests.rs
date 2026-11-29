@@ -1,0 +1,533 @@
+use std::{
+    sync::{Arc, Mutex, mpsc},
+    time::{Duration, Instant},
+};
+
+use super::{Listener, PeerConnection, on_incoming, on_message};
+use crate::{
+    error::ErrorKind,
+    low_level::{Event, anonymous_listener},
+    message::{Data, Dictionary, MessageRef},
+    rc::Retained,
+    tests::{SIGABRT, in_child, signal_from_child},
+};
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+fn message() -> Retained<Dictionary> {
+    Dictionary::builder()
+        .insert(c"hello", Data::new(b"hi"))
+        .build()
+}
+
+fn hello(dict: &Dictionary) -> Option<Vec<u8>> {
+    match dict.get(c"hello")? {
+        MessageRef::Data(d) => Some(d.as_slice().to_vec()),
+        _ => None,
+    }
+}
+
+fn echoed_hello(reply: &Dictionary) -> Option<Vec<u8>> {
+    match reply.get(c"echo")? {
+        MessageRef::Dictionary(echo) => hello(echo),
+        _ => None,
+    }
+}
+
+/// Replies to a request with the request under `echo`, and echoes any other message back as
+/// is.
+fn replying_listener() -> Listener {
+    Listener::start(anonymous_listener(), |peer| {
+        if let Ok(peer) = peer {
+            peer.activate(|conn, message| {
+                let Ok(request) = message else {
+                    return;
+                };
+                match request.create_reply() {
+                    Some(reply) => {
+                        let again = request.create_reply().is_some();
+                        reply
+                            .insert(c"echo", request)
+                            .insert_bool(c"again", again)
+                            .send();
+                    }
+                    None => conn.send_message(request),
+                }
+            })
+            .detach();
+        }
+    })
+}
+
+/// Replies to every request from another thread after `delay`, with the request under `echo`.
+fn slow_replying_listener(delay: Duration) -> Listener {
+    Listener::start(anonymous_listener(), move |peer| {
+        if let Ok(peer) = peer {
+            peer.activate(move |_, message| {
+                let Ok(request) = message else {
+                    return;
+                };
+                let request = request.to_owned();
+                std::thread::spawn(move || {
+                    std::thread::sleep(delay);
+                    if let Some(reply) = request.create_reply() {
+                        reply.insert(c"echo", &request).send();
+                    }
+                });
+            })
+            .detach();
+        }
+    })
+}
+
+const MISSING: &std::ffi::CStr = c"com.example.xpc-rs.missing";
+
+#[test]
+fn missing_mach_services_report_invalid() {
+    let (tx, rx) = mpsc::channel();
+    let sender = PeerConnection::connect(MISSING, move |_, message| {
+        let _ = tx.send(message.err().map(|error| error.kind()));
+    });
+    sender.send_message(message());
+    assert_eq!(
+        rx.recv_timeout(TIMEOUT).unwrap(),
+        Some(ErrorKind::ConnectionInvalid)
+    );
+
+    let (tx, rx) = mpsc::channel();
+    let _listener = Listener::listen(MISSING, move |peer| {
+        let _ = tx.send(peer.err().map(|error| error.kind()));
+    });
+    assert_eq!(
+        rx.recv_timeout(TIMEOUT).unwrap(),
+        Some(ErrorKind::ConnectionInvalid)
+    );
+}
+
+#[test]
+fn handlers_drop_events_of_the_other_kind() {
+    use std::cell::Cell;
+
+    let dict = Dictionary::builder().build();
+    let messages = Cell::new(0);
+    let count_message = |_: Result<&Dictionary, _>| messages.set(messages.get() + 1);
+    on_message(Event::Message(&dict), count_message);
+    on_message(Event::Peer(anonymous_listener()), count_message);
+    assert_eq!(messages.get(), 1);
+
+    let peers = Cell::new(0);
+    let count_peer = |_: Result<super::IncomingConnection, _>| peers.set(peers.get() + 1);
+    on_incoming(Event::Peer(anonymous_listener()), count_peer);
+    on_incoming(Event::Message(&dict), count_peer);
+    assert_eq!(peers.get(), 1);
+}
+
+#[test]
+fn debug_names_the_type() {
+    let (tx, rx) = mpsc::channel();
+    let listener = Listener::start(anonymous_listener(), move |peer| {
+        if let Ok(peer) = peer {
+            let _ = tx.send(format!("{peer:?}"));
+        }
+    });
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    client.send_message(message());
+
+    assert_eq!(
+        rx.recv_timeout(TIMEOUT).unwrap(),
+        "IncomingConnection { .. }"
+    );
+    assert!(format!("{client:?}").starts_with("PeerConnection(Object(0x"));
+    assert!(format!("{listener:?}").starts_with("Listener(Object(0x"));
+}
+
+#[test]
+fn request_and_reply() {
+    let listener = replying_listener();
+    let (tx, rx) = mpsc::channel();
+    let client = PeerConnection::start(listener.connect(), move |_, message| {
+        if let Ok(dict) = message {
+            let _ = tx.send(dict.to_owned());
+        }
+    });
+
+    let (reply_tx, reply_rx) = mpsc::channel();
+    client.send_message_with_reply(message(), move |reply| {
+        let _ = reply_tx.send(reply.map(Dictionary::to_owned).ok());
+    });
+    let reply = reply_rx.recv_timeout(TIMEOUT).unwrap().unwrap();
+    assert_eq!(echoed_hello(&reply), Some(b"hi".to_vec()));
+    assert!(!reply.get_bool(c"again"));
+
+    let reply = client.send_message_with_reply_sync(message()).unwrap();
+    assert_eq!(echoed_hello(&reply), Some(b"hi".to_vec()));
+
+    // A received message is copied before the blocking send
+    client.send_message(message());
+    let received = rx.recv_timeout(TIMEOUT).unwrap();
+    let reply = client.send_message_with_reply_sync(&received).unwrap();
+    assert_eq!(echoed_hello(&reply), Some(b"hi".to_vec()));
+
+    assert!(message().create_reply().is_none());
+}
+
+#[test]
+fn an_unsent_reply_interrupts_the_request() {
+    let listener = Listener::start(anonymous_listener(), |peer| {
+        if let Ok(peer) = peer {
+            peer.activate(|_, message| {
+                if let Ok(request) = message {
+                    drop(request.create_reply());
+                }
+            })
+            .detach();
+        }
+    });
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    let error = client.send_message_with_reply_sync(message()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionInterrupted);
+}
+
+#[test]
+fn a_received_request_can_be_forwarded_with_a_blocking_send() {
+    let backend_listener = replying_listener();
+    let backend = Arc::new(PeerConnection::start(backend_listener.connect(), |_, _| {}));
+    let front = Listener::start(anonymous_listener(), move |peer| {
+        if let Ok(peer) = peer {
+            let backend = backend.clone();
+            peer.activate(move |_, message| {
+                let Ok(request) = message else {
+                    return;
+                };
+                let forwarded = backend.send_message_with_reply_sync(request).unwrap();
+                if let Some(reply) = request.create_reply() {
+                    reply.insert(c"backend", &forwarded).send();
+                }
+            })
+            .detach();
+        }
+    });
+    let client = PeerConnection::start(front.connect(), |_, _| {});
+
+    let reply = client.send_message_with_reply_sync(message()).unwrap();
+    let Some(MessageRef::Dictionary(backend)) = reply.get(c"backend") else {
+        panic!("expected the backend's reply under \"backend\"");
+    };
+    assert_eq!(echoed_hello(backend), Some(b"hi".to_vec()));
+}
+
+/// Each reply handler blocks on a request of its own. That used to wait for another reply
+/// handler, so enough of them at once used up the thread pool that runs reply handlers.
+#[test]
+fn blocking_sends_from_reply_handlers_finish() {
+    const REQUESTS: usize = 200;
+
+    let listener = slow_replying_listener(Duration::from_millis(200));
+    let client = Arc::new(PeerConnection::start(listener.connect(), |_, _| {}));
+    let (tx, rx) = mpsc::channel();
+    let start = Instant::now();
+    for _ in 0..REQUESTS {
+        let tx = tx.clone();
+        let inner = client.clone();
+        client.send_message_with_reply(message(), move |reply| {
+            let reply = reply.unwrap();
+            let _ = tx.send(inner.send_message_with_reply_sync(reply).is_ok());
+        });
+    }
+    for _ in 0..REQUESTS {
+        assert!(rx.recv_timeout(Duration::from_secs(20)).unwrap());
+    }
+    assert!(start.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn replies_fail_when_the_peer_is_rejected() {
+    let listener = Listener::start(anonymous_listener(), |_peer| {});
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+
+    let (tx, rx) = mpsc::channel();
+    client.send_message_with_reply(message(), move |reply| {
+        let _ = tx.send(reply.is_err());
+    });
+    assert!(rx.recv_timeout(TIMEOUT).unwrap());
+    assert!(client.send_message_with_reply_sync(message()).is_err());
+}
+
+#[test]
+fn echo_then_cancel() {
+    let peers = Mutex::new(Vec::new());
+    let listener = Listener::start(anonymous_listener(), move |peer| {
+        if let Ok(peer) = peer {
+            let sender = peer.activate(|conn, message| {
+                if let Ok(dict) = message {
+                    conn.send_message(dict);
+                }
+            });
+            peers.lock().unwrap().push(sender);
+        }
+    });
+
+    let (tx, rx) = mpsc::channel();
+    let client = PeerConnection::start(listener.connect(), move |_, message| {
+        let event = message
+            .map(hello)
+            .map_err(|e| e.kind() == ErrorKind::ConnectionInvalid);
+        let _ = tx.send(event);
+    });
+
+    client.send_message(message());
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), Ok(Some(b"hi".to_vec())));
+
+    drop(client);
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), Err(true));
+}
+
+#[test]
+fn detached_peer_lives_until_its_client_closes() {
+    struct OnDrop(mpsc::Sender<&'static str>);
+
+    impl Drop for OnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.send("handler dropped");
+        }
+    }
+
+    let (events_tx, events) = mpsc::channel();
+    let listener = Listener::start(anonymous_listener(), move |peer| {
+        if let Ok(peer) = peer {
+            let guard = OnDrop(events_tx.clone());
+            let events_tx = events_tx.clone();
+            peer.activate(move |conn, message| {
+                let _ = &guard;
+                match message {
+                    Ok(dict) => conn.send_message(dict),
+                    Err(_) => {
+                        let _ = events_tx.send("closed");
+                    }
+                }
+            })
+            .detach();
+        }
+    });
+
+    let (tx, rx) = mpsc::channel();
+    let client = PeerConnection::start(listener.connect(), move |_, message| {
+        let _ = tx.send(message.ok().and_then(hello));
+    });
+
+    client.send_message(message());
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), Some(b"hi".to_vec()));
+
+    drop(client);
+    assert_eq!(events.recv_timeout(TIMEOUT).unwrap(), "closed");
+    assert_eq!(events.recv_timeout(TIMEOUT).unwrap(), "handler dropped");
+}
+
+#[test]
+fn handler_can_cancel_its_connection() {
+    let listener = Listener::start(anonymous_listener(), |peer| {
+        if let Ok(peer) = peer {
+            peer.activate(|conn, message| {
+                if let Ok(dict) = message {
+                    conn.send_message(dict);
+                }
+            })
+            .detach();
+        }
+    });
+
+    let (tx, rx) = mpsc::channel();
+    let client = PeerConnection::start(listener.connect(), move |conn, message| {
+        if message.is_ok() {
+            conn.cancel();
+        }
+        let _ = tx.send(message.is_ok());
+    });
+
+    client.send_message(message());
+    assert!(rx.recv_timeout(TIMEOUT).unwrap());
+    assert!(!rx.recv_timeout(TIMEOUT).unwrap());
+
+    drop(client);
+    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[test]
+fn panic_in_handler_aborts() {
+    if !in_child() {
+        let signal = signal_from_child("connection::tests::panic_in_handler_aborts");
+        assert_eq!(signal, Some(SIGABRT));
+        return;
+    }
+
+    let listener = Listener::start(anonymous_listener(), |peer| {
+        if let Ok(peer) = peer {
+            peer.activate(|_, message| {
+                assert!(message.is_err(), "handler panic");
+            })
+            .detach();
+        }
+    });
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    client.send_message(message());
+    std::thread::sleep(TIMEOUT);
+}
+
+#[test]
+fn panic_in_reply_handler_aborts() {
+    if !in_child() {
+        let signal = signal_from_child("connection::tests::panic_in_reply_handler_aborts");
+        assert_eq!(signal, Some(SIGABRT));
+        return;
+    }
+
+    let listener = replying_listener();
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    client.send_message_with_reply(message(), |reply| {
+        assert!(reply.is_err(), "reply handler panic");
+    });
+    std::thread::sleep(TIMEOUT);
+}
+
+#[test]
+fn panic_while_dropping_handler_aborts() {
+    struct PanicOnDrop;
+
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("drop panic");
+        }
+    }
+
+    if !in_child() {
+        let signal = signal_from_child("connection::tests::panic_while_dropping_handler_aborts");
+        assert_eq!(signal, Some(SIGABRT));
+        return;
+    }
+
+    let listener = Listener::start(anonymous_listener(), |_| {});
+    let state = PanicOnDrop;
+    let client = PeerConnection::start(listener.connect(), move |_, _| {
+        let _ = &state;
+    });
+    drop(client);
+    std::thread::sleep(TIMEOUT);
+}
+
+#[test]
+fn concurrent_sends_of_a_received_message() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    const THREADS: usize = 8;
+
+    let listener = Listener::start(anonymous_listener(), |peer| {
+        if let Ok(peer) = peer {
+            peer.activate(|conn, message| {
+                if let Ok(dict) = message {
+                    conn.send_message(dict);
+                }
+            })
+            .detach();
+        }
+    });
+
+    let (tx, rx) = mpsc::channel();
+    let client = PeerConnection::start(listener.connect(), move |_, message| {
+        if let Ok(dict) = message {
+            let _ = tx.send(dict.to_owned());
+        }
+    });
+
+    // Sending a received message consumes its transaction state, so each round races on a
+    // fresh one, and the threads spin so their sends overlap
+    client.send_message(message());
+    for _ in 0..500 {
+        let received = rx.recv_timeout(TIMEOUT).unwrap();
+        let ready = AtomicUsize::new(0);
+        let go = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for _ in 0..THREADS {
+                s.spawn(|| {
+                    ready.fetch_add(1, Ordering::SeqCst);
+                    while !go.load(Ordering::Acquire) {
+                        std::hint::spin_loop();
+                    }
+                    client.send_message(&received);
+                });
+            }
+            while ready.load(Ordering::SeqCst) < THREADS {
+                std::hint::spin_loop();
+            }
+            go.store(true, Ordering::Release);
+        });
+    }
+}
+
+#[test]
+fn every_value_type_survives_a_round_trip() {
+    use std::{fs::File, os::fd::AsFd};
+
+    use crate::message::{Array, Bool, Date, Double, Fd, Int64, Null, String, Uint64, Uuid};
+
+    let listener = Listener::start(anonymous_listener(), |peer| {
+        if let Ok(peer) = peer {
+            peer.activate(|conn, message| {
+                if let Ok(dict) = message {
+                    conn.send_message(dict);
+                }
+            })
+            .detach();
+        }
+    });
+    let (tx, rx) = mpsc::channel();
+    let client = PeerConnection::start(listener.connect(), move |_, message| {
+        if let Ok(dict) = message {
+            let _ = tx.send(dict.to_owned());
+        }
+    });
+
+    let file = File::open("/dev/null").unwrap();
+    let sent = Dictionary::builder()
+        .insert(c"array", Array::builder().push(Int64::new(1)).build())
+        .insert(c"bool", Bool::new(true))
+        .insert(c"data", Data::new(b"d"))
+        .insert(c"date", Date::from_unix_nanos(-5))
+        .insert(c"double", Double::new(2.5))
+        .insert(c"fd", Fd::new(file.as_fd()).unwrap())
+        .insert(c"int64", Int64::new(-3))
+        .insert(c"null", Null::new())
+        .insert(c"string", String::new(c"s"))
+        .insert(c"uint64", Uint64::new(u64::MAX))
+        .insert(c"uuid", Uuid::new([9; 16]))
+        .build();
+    client.send_message(&sent);
+    let got = rx.recv_timeout(TIMEOUT).unwrap();
+
+    assert_eq!(got.len(), 11);
+    assert!(matches!(got.get(c"array"), Some(MessageRef::Array(a))
+        if matches!(a.get(0), Some(MessageRef::Int64(i)) if i.value() == 1)));
+    assert!(matches!(got.get(c"bool"), Some(MessageRef::Bool(b)) if b.value()));
+    assert!(matches!(got.get(c"data"), Some(MessageRef::Data(d)) if d.as_slice() == b"d"));
+    assert!(matches!(got.get(c"date"), Some(MessageRef::Date(d)) if d.unix_nanos() == -5));
+    assert!(matches!(got.get(c"double"), Some(MessageRef::Double(d))
+        if d.value().to_bits() == 2.5_f64.to_bits()));
+    assert!(matches!(got.get(c"fd"), Some(MessageRef::Fd(f)) if f.dup().is_ok()));
+    assert!(matches!(got.get(c"int64"), Some(MessageRef::Int64(i)) if i.value() == -3));
+    assert!(matches!(got.get(c"null"), Some(MessageRef::Null(_))));
+    assert!(matches!(got.get(c"string"), Some(MessageRef::String(s)) if s.as_str() == Ok("s")));
+    assert!(matches!(got.get(c"uint64"), Some(MessageRef::Uint64(u)) if u.value() == u64::MAX));
+    assert!(matches!(got.get(c"uuid"), Some(MessageRef::Uuid(u)) if u.as_bytes() == &[9; 16]));
+}
+
+#[test]
+fn dropped_peer_is_rejected() {
+    let listener = Listener::start(anonymous_listener(), |_peer| {});
+
+    let (tx, rx) = mpsc::channel();
+    let client = PeerConnection::start(listener.connect(), move |_, message| {
+        let _ = tx.send(message.is_err());
+    });
+
+    client.send_message(message());
+    assert!(rx.recv_timeout(TIMEOUT).unwrap());
+}

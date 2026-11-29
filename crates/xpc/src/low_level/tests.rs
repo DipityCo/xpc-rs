@@ -1,0 +1,337 @@
+use std::{
+    cell::{Cell, UnsafeCell},
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
+
+use super::{Event, InactiveConnection, TakeOnce, anonymous_listener, connect_to, with_event};
+use crate::{
+    error::ErrorKind,
+    message::{Dictionary, Int64},
+};
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+#[test]
+#[expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "tests call unsafe internals on inputs they build"
+)]
+fn unexpected_events_are_dropped() {
+    let other = Int64::new(1);
+    let events = Cell::new(0);
+    let count = |_: Event<'_>| events.set(events.get() + 1);
+    with_event(other.as_object(), count);
+    with_event(Dictionary::builder().build().as_object(), count);
+    assert_eq!(events.get(), 1);
+
+    let calls = Cell::new(0);
+    let once = TakeOnce(UnsafeCell::new(Some(|reply: Result<&Dictionary, _>| {
+        assert!(reply.is_ok());
+        calls.set(calls.get() + 1);
+    })));
+    let reply = Dictionary::builder().build();
+    unsafe {
+        once.deliver(other.as_object());
+        once.deliver(reply.as_object());
+        once.deliver(reply.as_object());
+    }
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn a_received_message_can_be_sent_and_copied() {
+    let listener = anonymous_listener().activate(|_, event| {
+        if let Event::Peer(peer) = event {
+            let _ = peer.activate(|conn, event| {
+                if let Event::Message(message) = event {
+                    match message.create_reply() {
+                        Some(reply) => reply.insert_bool(c"replied", true).send(),
+                        None => conn.send_message(message),
+                    }
+                }
+            });
+        }
+    });
+    let (tx, rx) = mpsc::channel();
+    let client = connect_to(&listener).activate(move |_, event| {
+        if let Event::Message(message) = event {
+            let _ = tx.send(message.to_owned());
+        }
+    });
+
+    client.send_message(Dictionary::builder().insert_int64(c"n", 1).build());
+    let received = rx.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(received.copy().get_int64(c"n"), 1);
+
+    let (reply_tx, reply_rx) = mpsc::channel();
+    client.send_message_with_reply(&received, move |reply| {
+        let _ = reply_tx.send(reply.ok().map(|reply| reply.get_bool(c"replied")));
+    });
+    assert_eq!(reply_rx.recv_timeout(TIMEOUT).unwrap(), Some(true));
+    client.cancel();
+    listener.cancel();
+}
+
+#[test]
+fn inactive_connections_drop_without_crashing() {
+    drop(InactiveConnection::mach_service(
+        c"com.example.xpc-rs.missing",
+    ));
+    drop(InactiveConnection::mach_service_listener(
+        c"com.example.xpc-rs.missing",
+    ));
+    drop(anonymous_listener());
+}
+
+#[test]
+fn events_follow_libxpcs_lifecycle() {
+    let listener = anonymous_listener().activate(|_, event| {
+        if let Event::Peer(peer) = event {
+            let _ = peer.activate(|conn, event| {
+                if let Event::Message(message) = event {
+                    conn.send_message(message);
+                }
+            });
+        }
+    });
+
+    let (tx, rx) = mpsc::channel();
+    let client = connect_to(&listener).activate(move |_, event| {
+        let _ = tx.send(match event {
+            Event::Message(message) => Ok(message.get_int64(c"n")),
+            Event::Error(error) => Err(error.kind()),
+            Event::Peer(_) => Err(ErrorKind::Other),
+        });
+    });
+
+    client.send_message(Dictionary::builder().insert_int64(c"n", 7).build());
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), Ok(7));
+
+    // Dropping the last `Retained` leaves the connection open, so only `cancel` ends it
+    drop(client.clone());
+    client.cancel();
+    assert_eq!(
+        rx.recv_timeout(TIMEOUT).unwrap(),
+        Err(ErrorKind::ConnectionInvalid)
+    );
+    listener.cancel();
+}
+
+#[test]
+fn a_peer_dropped_after_its_handler_returns_is_rejected() {
+    let (peers_tx, peers) = mpsc::channel();
+    let peers_tx = std::sync::Mutex::new(peers_tx);
+    let listener = anonymous_listener().activate(move |_, event| {
+        if let Event::Peer(peer) = event {
+            let _ = peers_tx.lock().unwrap().send(peer);
+        }
+    });
+    let (tx, rx) = mpsc::channel();
+    let client = connect_to(&listener).activate(move |_, event| {
+        let _ = tx.send(matches!(event, Event::Error(_)));
+    });
+    client.send_message(Dictionary::builder().build());
+
+    let peer = peers.recv_timeout(TIMEOUT).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    drop(peer);
+    assert!(rx.recv_timeout(TIMEOUT).unwrap());
+    client.cancel();
+    listener.cancel();
+}
+
+#[test]
+fn a_dropped_peer_is_rejected() {
+    let listener = anonymous_listener().activate(|_, event| drop(event));
+    let (tx, rx) = mpsc::channel();
+    let client = connect_to(&listener).activate(move |_, event| {
+        let _ = tx.send(matches!(event, Event::Error(_)));
+    });
+    client.send_message(Dictionary::builder().build());
+    assert!(rx.recv_timeout(TIMEOUT).unwrap());
+    client.cancel();
+    listener.cancel();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_blocking_send_rejects_a_received_message() {
+    let listener = anonymous_listener().activate(|_, event| {
+        if let Event::Peer(peer) = event {
+            let _ = peer.activate(|conn, event| {
+                if let Event::Message(message) = event {
+                    conn.send_message(message);
+                }
+            });
+        }
+    });
+    let (tx, rx) = mpsc::channel();
+    let client = connect_to(&listener).activate(move |_, event| {
+        if let Event::Message(message) = event {
+            let _ = tx.send(message.to_owned());
+        }
+    });
+
+    client.send_message(Dictionary::builder().build());
+    let received = rx.recv_timeout(TIMEOUT).unwrap();
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        client.send_unreceived_with_reply_sync(&received)
+    }))
+    .unwrap_err();
+    client.cancel();
+    listener.cancel();
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"a blocking send takes a copy of a received message")
+    );
+}
+
+#[test]
+fn a_panicking_dictionary_drops_the_reply_handler() {
+    struct Panics;
+    impl AsRef<Dictionary> for Panics {
+        fn as_ref(&self) -> &Dictionary {
+            panic!("no dictionary")
+        }
+    }
+    struct SetOnDrop(Arc<AtomicBool>);
+    impl Drop for SetOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    let dropped = Arc::new(AtomicBool::new(false));
+    let guard = SetOnDrop(dropped.clone());
+    let conn = InactiveConnection::mach_service(c"com.example.xpc-rs.missing").activate(|_, _| {});
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        conn.send_message_with_reply(Panics, move |_| drop(guard));
+    }))
+    .unwrap_err();
+    conn.cancel();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"no dictionary"));
+    assert!(dropped.load(Ordering::Relaxed));
+}
+
+const RACE_ROUNDS: i64 = 500;
+const RACE_THREADS: usize = 8;
+
+/// Releases its threads together. A parking barrier wakes them one at a time, which leaves too
+/// little overlap for the races these tests catch.
+struct SpinBarrier {
+    waiting: AtomicUsize,
+    threads: usize,
+}
+
+impl SpinBarrier {
+    fn new(threads: usize) -> Self {
+        Self {
+            waiting: AtomicUsize::new(0),
+            threads,
+        }
+    }
+
+    fn wait(&self) {
+        self.waiting.fetch_add(1, Ordering::AcqRel);
+        while self.waiting.load(Ordering::Acquire) < self.threads {
+            std::hint::spin_loop();
+        }
+    }
+}
+
+#[test]
+fn concurrent_sends_of_one_received_message_all_arrive() {
+    let listener = anonymous_listener().activate(|_, event| {
+        if let Event::Peer(peer) = event {
+            let _ = peer.activate(|conn, event| {
+                if let Event::Message(message) = event {
+                    let (conn, message) = (conn.to_owned(), message.to_owned());
+                    let barrier = SpinBarrier::new(RACE_THREADS);
+                    thread::scope(|scope| {
+                        for _ in 0..RACE_THREADS {
+                            scope.spawn(|| {
+                                barrier.wait();
+                                conn.send_message(&message);
+                            });
+                        }
+                    });
+                }
+            });
+        }
+    });
+    let (tx, rx) = mpsc::channel();
+    let client = connect_to(&listener).activate(move |_, event| {
+        if let Event::Message(message) = event {
+            let _ = tx.send(message.get_int64(c"n"));
+        }
+    });
+
+    for n in 0..RACE_ROUNDS {
+        client.send_message(Dictionary::builder().insert_int64(c"n", n).build());
+        for _ in 0..RACE_THREADS {
+            assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), n);
+        }
+    }
+    client.cancel();
+    listener.cancel();
+}
+
+#[test]
+fn a_reply_racing_a_send_answers_once() {
+    let listener = anonymous_listener().activate(|_, event| {
+        if let Event::Peer(peer) = event {
+            let _ = peer.activate(|conn, event| {
+                if let Event::Message(message) = event {
+                    let (conn, message) = (conn.to_owned(), message.to_owned());
+                    let barrier = SpinBarrier::new(2);
+                    thread::scope(|scope| {
+                        scope.spawn(|| {
+                            barrier.wait();
+                            if let Some(reply) = message.create_reply() {
+                                reply.insert_bool(c"replied", true).send();
+                            }
+                        });
+                        scope.spawn(|| {
+                            barrier.wait();
+                            conn.send_message(&message);
+                        });
+                    });
+                }
+            });
+        }
+    });
+    let (forwards_tx, forwards) = mpsc::channel();
+    let client = connect_to(&listener).activate(move |_, event| {
+        if let Event::Message(message) = event {
+            let _ = forwards_tx.send(message.get_int64(c"n"));
+        }
+    });
+
+    for n in 0..RACE_ROUNDS {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        client.send_message_with_reply(
+            Dictionary::builder().insert_int64(c"n", n).build(),
+            move |reply| {
+                let reply = reply.unwrap();
+                let _ = reply_tx.send((reply.get_bool(c"replied"), reply.get_int64(c"n")));
+            },
+        );
+        // Whichever call takes the reply port first answers the request. The forward then arrives
+        // as the reply, or as a message after the built reply.
+        match reply_rx.recv_timeout(TIMEOUT).unwrap() {
+            (true, _) => assert_eq!(forwards.recv_timeout(TIMEOUT).unwrap(), n),
+            (false, forwarded) => assert_eq!(forwarded, n),
+        }
+    }
+    thread::sleep(Duration::from_millis(100));
+    assert!(forwards.try_recv().is_err(), "a request was answered twice");
+    client.cancel();
+    listener.cancel();
+}

@@ -1,0 +1,302 @@
+use std::{ffi::CStr, ptr};
+
+use libxpc_sys::{
+    XPC_ARRAY_APPEND, xpc_array_append_value, xpc_array_create, xpc_array_get_bool,
+    xpc_array_get_count, xpc_array_get_data, xpc_array_get_date, xpc_array_get_double,
+    xpc_array_get_int64, xpc_array_get_string, xpc_array_get_uint64, xpc_array_get_uuid,
+    xpc_array_get_value, xpc_array_set_bool, xpc_array_set_data, xpc_array_set_date,
+    xpc_array_set_double, xpc_array_set_int64, xpc_array_set_string, xpc_array_set_uint64,
+    xpc_array_set_uuid,
+};
+
+use crate::{
+    message::{Data, MessageRef, String, Value, debug_assert_not_connection},
+    object::Object,
+    rc::{Retained, xpc_object},
+};
+
+xpc_object! {
+    /// An XPC array.
+    #[doc(alias = "XPC_TYPE_ARRAY")]
+    pub Array: Array
+}
+
+/// A builder for an [`Array`].
+
+#[derive(Debug)]
+#[must_use = "a builder does nothing until it is built"]
+pub struct ArrayBuilder {
+    array: Retained<Array>,
+}
+
+macro_rules! typed_getters {
+    ($($name:ident -> $value:ty = $get:ident, or $default:expr, $c:literal;)*) => {
+        $(
+            #[doc = concat!(
+                "Returns the `", stringify!($value), "` at `index`, or `", stringify!($default),
+                "` if `index` is out of range or the value is another type.\n\n",
+                "This corresponds to [`", $c, "`](libxpc_sys::", $c, ")."
+            )]
+            #[doc(alias = $c)]
+            #[must_use]
+            #[inline]
+            pub fn $name(&self, index: usize) -> $value {
+                if index >= self.len() {
+                    return $default;
+                }
+                // SAFETY: `index` is in range
+                unsafe { $get(self.as_ptr(), index) }
+            }
+        )*
+    };
+}
+
+impl Array {
+    /// Returns a builder for a new array.
+    ///
+    /// This corresponds to [`xpc_array_create`](libxpc_sys::xpc_array_create).
+    #[doc(alias = "xpc_array_create")]
+    #[inline]
+    pub fn builder() -> ArrayBuilder {
+        // SAFETY: An empty array needs no objects
+        let raw_array = unsafe { xpc_array_create(ptr::null(), 0) };
+        ArrayBuilder {
+            // SAFETY: `xpc_array_create` returns a new array with one retain
+            array: unsafe { Retained::from_raw(raw_array) },
+        }
+    }
+
+    /// Returns the value at `index`, or `None` if `index` is out of range.
+    ///
+    /// This corresponds to [`xpc_array_get_value`](libxpc_sys::xpc_array_get_value).
+    #[doc(alias = "xpc_array_get_value")]
+    #[must_use]
+    #[inline]
+    pub fn get(&self, index: usize) -> Option<MessageRef<'_>> {
+        self.get_object(index).map(MessageRef::from)
+    }
+
+    /// Returns the value at `index` as an [`Object`], or `None` if `index` is out of range.
+    ///
+    /// This corresponds to [`xpc_array_get_value`](libxpc_sys::xpc_array_get_value).
+    #[doc(alias = "xpc_array_get_value")]
+    #[must_use]
+    #[inline]
+    pub fn get_object(&self, index: usize) -> Option<&Object> {
+        if index >= self.len() {
+            return None;
+        }
+        // SAFETY: `index` is in range, and the array holds a retain on its value for as long as
+        // `self` is borrowed
+        Some(unsafe { Object::from_ptr(xpc_array_get_value(self.as_ptr(), index)) })
+    }
+
+    typed_getters! {
+        get_bool -> bool = xpc_array_get_bool, or false, "xpc_array_get_bool";
+        get_int64 -> i64 = xpc_array_get_int64, or 0, "xpc_array_get_int64";
+        get_uint64 -> u64 = xpc_array_get_uint64, or 0, "xpc_array_get_uint64";
+        get_double -> f64 = xpc_array_get_double, or f64::NAN, "xpc_array_get_double";
+    }
+
+    /// Returns the date at `index` in nanoseconds since the Unix epoch, or 0 if `index` is out of
+    /// range or the value is another type.
+    ///
+    /// This corresponds to [`xpc_array_get_date`](libxpc_sys::xpc_array_get_date).
+    #[doc(alias = "xpc_array_get_date")]
+    #[must_use]
+    #[inline]
+    pub fn get_date(&self, index: usize) -> i64 {
+        if index >= self.len() {
+            return 0;
+        }
+        // SAFETY: `index` is in range
+        unsafe { xpc_array_get_date(self.as_ptr(), index) }
+    }
+
+    /// Returns the string at `index`, or `None` if `index` is out of range or the value is another
+    /// type.
+    ///
+    /// This corresponds to [`xpc_array_get_string`](libxpc_sys::xpc_array_get_string).
+    #[doc(alias = "xpc_array_get_string")]
+    #[must_use]
+    #[inline]
+    pub fn get_string(&self, index: usize) -> Option<&CStr> {
+        if index >= self.len() {
+            return None;
+        }
+        // SAFETY: `index` is in range
+        let ptr = unsafe { xpc_array_get_string(self.as_ptr(), index) };
+        // SAFETY: A non-null result is a C string the array owns while `self` is borrowed
+        (!ptr.is_null()).then(|| unsafe { String::ptr_to_c_str(ptr) })
+    }
+
+    /// Returns the bytes at `index`, or an empty slice if `index` is out of range or the value is
+    /// another type.
+    ///
+    /// This corresponds to [`xpc_array_get_data`](libxpc_sys::xpc_array_get_data).
+    #[doc(alias = "xpc_array_get_data")]
+    #[must_use]
+    #[inline]
+    pub fn get_data(&self, index: usize) -> &[u8] {
+        if index >= self.len() {
+            return &[];
+        }
+        let mut len = 0;
+        // SAFETY: `index` is in range and `len` is writable
+        let ptr = unsafe { xpc_array_get_data(self.as_ptr(), index, &raw mut len) };
+        // SAFETY: The array owns `len` bytes at a non-null `ptr` while `self` is borrowed
+        unsafe { Data::ptr_to_slice(ptr.cast(), len) }
+    }
+
+    /// Returns the UUID at `index`, or `None` if `index` is out of range or the value is another
+    /// type.
+    ///
+    /// This corresponds to [`xpc_array_get_uuid`](libxpc_sys::xpc_array_get_uuid).
+    #[doc(alias = "xpc_array_get_uuid")]
+    #[must_use]
+    #[inline]
+    pub fn get_uuid(&self, index: usize) -> Option<&[u8; 16]> {
+        if index >= self.len() {
+            return None;
+        }
+        // SAFETY: `index` is in range
+        let ptr = unsafe { xpc_array_get_uuid(self.as_ptr(), index) };
+        // SAFETY: A non-null result is 16 bytes the array owns while `self` is borrowed
+        (!ptr.is_null()).then(|| unsafe { &*ptr.cast() })
+    }
+
+    /// Returns the number of values.
+    ///
+    /// This corresponds to [`xpc_array_get_count`](libxpc_sys::xpc_array_get_count).
+    #[doc(alias = "xpc_array_get_count")]
+    #[must_use]
+    #[inline]
+    pub fn len(&self) -> usize {
+        // SAFETY: `self` is a live array
+        unsafe { xpc_array_get_count(self.as_ptr()) }
+    }
+
+    /// Returns true if the array has no values.
+    #[must_use]
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+macro_rules! typed_pushes {
+    ($($name:ident($value:ty, $xpc:literal) = $set:ident, $c:literal;)*) => {
+        $(
+            #[doc = concat!(
+                "Appends `value` as an XPC ", $xpc, ".\n\n",
+                "This corresponds to [`", $c, "`](libxpc_sys::", $c, ") with ",
+                "[`XPC_ARRAY_APPEND`](libxpc_sys::XPC_ARRAY_APPEND)."
+            )]
+            #[doc(alias = $c)]
+            #[inline]
+            pub fn $name(self, value: $value) -> Self {
+                // SAFETY: The array is live and unshared
+                unsafe { $set(self.array.as_ptr(), XPC_ARRAY_APPEND, value) };
+                self
+            }
+        )*
+    };
+}
+
+impl ArrayBuilder {
+    /// Appends `value`.
+    ///
+    /// This corresponds to [`xpc_array_append_value`](libxpc_sys::xpc_array_append_value).
+    ///
+    /// # Panics
+    ///
+    /// Panics in debug builds if `value` holds a connection.
+    #[doc(alias = "xpc_array_append_value")]
+    #[inline]
+    pub fn push(self, value: impl Value) -> Self {
+        let obj = value.as_object();
+        debug_assert_not_connection(obj);
+        // SAFETY: `obj` is a live XPC object, and the array takes its own retain on it
+        unsafe { xpc_array_append_value(self.array.as_ptr(), obj.as_ptr()) };
+        self
+    }
+
+    typed_pushes! {
+        push_bool(bool, "bool") = xpc_array_set_bool, "xpc_array_set_bool";
+        push_int64(i64, "int64") = xpc_array_set_int64, "xpc_array_set_int64";
+        push_uint64(u64, "uint64") = xpc_array_set_uint64, "xpc_array_set_uint64";
+        push_double(f64, "double") = xpc_array_set_double, "xpc_array_set_double";
+    }
+
+    /// Appends a date `unix_nanos` nanoseconds after the Unix epoch.
+    ///
+    /// This corresponds to [`xpc_array_set_date`](libxpc_sys::xpc_array_set_date) with
+    /// [`XPC_ARRAY_APPEND`](libxpc_sys::XPC_ARRAY_APPEND).
+    #[doc(alias = "xpc_array_set_date")]
+    #[inline]
+    pub fn push_date(self, unix_nanos: i64) -> Self {
+        // SAFETY: The array is live and unshared
+        unsafe { xpc_array_set_date(self.array.as_ptr(), XPC_ARRAY_APPEND, unix_nanos) };
+        self
+    }
+
+    /// Appends `value` as an XPC string.
+    ///
+    /// This corresponds to [`xpc_array_set_string`](libxpc_sys::xpc_array_set_string) with
+    /// [`XPC_ARRAY_APPEND`](libxpc_sys::XPC_ARRAY_APPEND).
+    #[doc(alias = "xpc_array_set_string")]
+    #[inline]
+    pub fn push_string(self, value: &CStr) -> Self {
+        // SAFETY: The array is live and unshared, and libxpc copies the C string
+        unsafe { xpc_array_set_string(self.array.as_ptr(), XPC_ARRAY_APPEND, value.as_ptr()) };
+        self
+    }
+
+    /// Appends `value` as XPC data.
+    ///
+    /// This corresponds to [`xpc_array_set_data`](libxpc_sys::xpc_array_set_data) with
+    /// [`XPC_ARRAY_APPEND`](libxpc_sys::XPC_ARRAY_APPEND).
+    #[doc(alias = "xpc_array_set_data")]
+    #[inline]
+    pub fn push_data(self, value: &[u8]) -> Self {
+        // SAFETY: The array is live and unshared, and libxpc copies `value.len()` bytes
+        unsafe {
+            xpc_array_set_data(
+                self.array.as_ptr(),
+                XPC_ARRAY_APPEND,
+                value.as_ptr().cast(),
+                value.len(),
+            );
+        }
+        self
+    }
+
+    /// Appends `value` as an XPC UUID.
+    ///
+    /// This corresponds to [`xpc_array_set_uuid`](libxpc_sys::xpc_array_set_uuid) with
+    /// [`XPC_ARRAY_APPEND`](libxpc_sys::XPC_ARRAY_APPEND).
+    #[doc(alias = "xpc_array_set_uuid")]
+    #[inline]
+    pub fn push_uuid(self, value: &[u8; 16]) -> Self {
+        // SAFETY: The array is live and unshared, and libxpc copies the 16 bytes
+        unsafe { xpc_array_set_uuid(self.array.as_ptr(), XPC_ARRAY_APPEND, value.as_ptr()) };
+        self
+    }
+
+    /// Returns the finished array.
+    #[must_use]
+    #[inline]
+    pub fn build(self) -> Retained<Array> {
+        self.array
+    }
+}
+
+impl Default for ArrayBuilder {
+    #[inline]
+    fn default() -> Self {
+        Array::builder()
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,19 @@
+[package]
+name            = "libxpc-sys"
+version         = "0.1.0"
+authors         = { workspace = true }
+edition         = { workspace = true }
+rust-version    = { workspace = true }
+
+description     = "Raw FFI bindings to libxpc, generated from the macOS SDK headers"
+documentation   = "https://docs.rs/libxpc-sys"
+repository      = { workspace = true }
+license         = { workspace = true }
+readme          = "README.md"
+
+categories  = ["external-ffi-bindings", "os::macos-apis", "no-std"]
+keywords    = ["xpc", "macos", "ffi", "bindings"]
+
+[package.metadata.docs.rs]
+default-target = "aarch64-apple-darwin"
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]

@@ -1,0 +1,11 @@
+[package]
+name = "libxpc-sys-generate"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+bindgen = "0.73"
+
+# Not part of the xpc-rs workspace, so building xpc never builds bindgen
+[workspace]
