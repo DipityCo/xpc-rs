@@ -1,0 +1,449 @@
+//! Connections with libxpc's own lifecycle.
+//!
+//! A connection starts as an [`InactiveConnection`], which [`InactiveConnection::activate`] turns
+//! into a [`Connection`]. The connection stays open until [`Connection::cancel`], or until it
+//! becomes invalid.
+
+use std::{
+    cell::UnsafeCell,
+    ffi::{CStr, c_void},
+    mem::ManuallyDrop,
+    ptr,
+};
+
+use libxpc_sys::{
+    XPC_CONNECTION_MACH_SERVICE_LISTENER, xpc_connection_activate, xpc_connection_cancel,
+    xpc_connection_create_mach_service, xpc_connection_send_message,
+    xpc_connection_send_message_with_reply, xpc_connection_send_message_with_reply_sync,
+    xpc_connection_set_event_handler, xpc_connection_t,
+};
+
+use crate::{
+    block::with_stack_block,
+    error::Error,
+    message::Dictionary,
+    object::{Object, Ty},
+    rc::{Retained, xpc_object},
+};
+
+xpc_object! {
+    /// An XPC connection.
+    ///
+    /// Dropping a `Retained<Connection>` doesn't cancel the connection.
+    ///
+    /// See also [Apple's
+    /// documentation](https://developer.apple.com/documentation/xpc/xpc_connection_t?language=objc).
+    #[doc(alias = "xpc_connection_t")]
+    pub(crate) Connection: Connection, internal
+}
+
+/// An XPC connection that delivers no events until it is activated.
+///
+/// Dropping it cancels the connection.
+#[derive(Debug)]
+#[must_use = "dropping an `InactiveConnection` cancels it"]
+pub(crate) struct InactiveConnection {
+    conn: Retained<Connection>,
+}
+
+/// An event delivered to a connection's handler.
+#[derive(Debug)]
+#[non_exhaustive]
+pub(crate) enum Event<'a> {
+    /// A message from the other side.
+    Message(&'a Dictionary),
+    /// A client connecting to a listener. Dropping it rejects the client.
+    Peer(InactiveConnection),
+    /// An error on the connection.
+    Error(Error),
+}
+
+impl Connection {
+    /// Sends `dict` without waiting for it to be delivered.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_send_message`](libxpc_sys::xpc_connection_send_message).
+    ///
+    /// # Aborts
+    ///
+    /// Aborts the process if `dict` is a request received on another connection that still awaits
+    /// its reply.
+    #[doc(alias = "xpc_connection_send_message")]
+    #[inline]
+    pub(crate) fn send_message<T>(&self, dict: T)
+    where
+        T: AsRef<Dictionary>,
+    {
+        self.send(dict.as_ref());
+    }
+
+    /// Sends `dict` and calls `handler` once with the reply, or with the error that kept it from
+    /// arriving. `handler` runs on XPC's queue.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_send_message_with_reply`](libxpc_sys::xpc_connection_send_message_with_reply).
+    ///
+    /// # Aborts
+    ///
+    /// Aborts the process if `handler` panics, or if `dict` is a request received on another
+    /// connection that still awaits its reply.
+    #[doc(alias = "xpc_connection_send_message_with_reply")]
+    #[inline]
+    pub(crate) fn send_message_with_reply<T, F>(&self, dict: T, handler: F)
+    where
+        T: AsRef<Dictionary>,
+        F: FnOnce(Result<&Dictionary, Error>) + Send + 'static,
+    {
+        // A panic in `as_ref` would skip dropping a handler already in the stack block
+        let dict = dict.as_ref();
+        let handler = TakeOnce(UnsafeCell::new(Some(handler)));
+        with_stack_block(
+            // SAFETY: libxpc calls a reply handler at most once
+            move |event: &Object| unsafe { handler.deliver(event) },
+            |block| self.send_with_reply(dict, block),
+        );
+    }
+
+    /// Sends `dict` and blocks until the reply arrives. Calling it from a handler on this
+    /// connection can deadlock.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_send_message_with_reply_sync`](libxpc_sys::xpc_connection_send_message_with_reply_sync).
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that kept the reply from arriving.
+    #[doc(alias = "xpc_connection_send_message_with_reply_sync")]
+    #[inline]
+    pub(crate) fn send_message_with_reply_sync<T>(
+        &self,
+        dict: T,
+    ) -> Result<Retained<Dictionary>, Error>
+    where
+        T: AsRef<Dictionary>,
+    {
+        self.send_with_reply_sync(dict.as_ref())
+    }
+
+    /// Cancels the connection. Its handler then receives a final
+    /// [`ErrorKind::ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid).
+    ///
+    /// This corresponds to [`xpc_connection_cancel`](libxpc_sys::xpc_connection_cancel).
+    #[doc(alias = "xpc_connection_cancel")]
+    #[inline]
+    pub(crate) fn cancel(&self) {
+        // SAFETY: `self` is a live connection
+        unsafe { xpc_connection_cancel(self.as_conn_ptr()) }
+    }
+
+    #[inline]
+    fn as_conn_ptr(&self) -> xpc_connection_t {
+        self.as_ptr().cast()
+    }
+
+    #[inline]
+    fn send(&self, dict: &Dictionary) {
+        if dict.is_received() {
+            return self.send_received(dict);
+        }
+        // SAFETY: Both pointers are live XPC objects of the expected types
+        unsafe { xpc_connection_send_message(self.as_conn_ptr(), dict.as_ptr()) }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn send_received(&self, dict: &Dictionary) {
+        let _lock = dict.lock();
+        // SAFETY: Both pointers are live XPC objects of the expected types
+        unsafe { xpc_connection_send_message(self.as_conn_ptr(), dict.as_ptr()) }
+    }
+
+    #[inline]
+    fn send_with_reply(&self, dict: &Dictionary, block: *mut c_void) {
+        if dict.is_received() {
+            return self.send_received_with_reply(dict, block);
+        }
+        // SAFETY: Both objects are live, a null queue selects libxpc's default, and libxpc copies
+        // the block
+        unsafe {
+            xpc_connection_send_message_with_reply(
+                self.as_conn_ptr(),
+                dict.as_ptr(),
+                ptr::null_mut(),
+                block,
+            );
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn send_received_with_reply(&self, dict: &Dictionary, block: *mut c_void) {
+        let _lock = dict.lock();
+        // SAFETY: As in `send_with_reply`
+        unsafe {
+            xpc_connection_send_message_with_reply(
+                self.as_conn_ptr(),
+                dict.as_ptr(),
+                ptr::null_mut(),
+                block,
+            );
+        }
+    }
+
+    #[inline]
+    fn send_with_reply_sync(&self, dict: &Dictionary) -> Result<Retained<Dictionary>, Error> {
+        if dict.is_received() {
+            // The copy carries no reply context, so the blocking send needs no lock
+            return self.send_unreceived_with_reply_sync(&dict.copy());
+        }
+        self.send_unreceived_with_reply_sync(dict)
+    }
+
+    #[inline]
+    fn send_unreceived_with_reply_sync(
+        &self,
+        dict: &Dictionary,
+    ) -> Result<Retained<Dictionary>, Error> {
+        debug_assert!(
+            !dict.is_received(),
+            "a blocking send takes a copy of a received message"
+        );
+        // SAFETY: Both pointers are live XPC objects of the expected types, and nothing else
+        // mutates a message that wasn't received
+        let reply = unsafe {
+            xpc_connection_send_message_with_reply_sync(self.as_conn_ptr(), dict.as_ptr())
+        };
+        // SAFETY: libxpc returns the reply or an error object with one retain
+        let reply: Retained<Object> = unsafe { Retained::from_raw(reply) };
+        reply.downcast::<Dictionary>().map_err(|reply| {
+            // SAFETY: Anything but a reply is one of libxpc's global error objects
+            unsafe { Error::from_global(&reply) }
+        })
+    }
+
+    fn set_event_handler<F>(&self, handler: F)
+    where
+        F: Fn(&Object) + Send + Sync + 'static,
+    {
+        with_stack_block(handler, |block| {
+            // SAFETY: `self` is a live connection, and libxpc copies the block
+            unsafe { xpc_connection_set_event_handler(self.as_conn_ptr(), block) }
+        });
+    }
+
+    #[inline]
+    fn activate(&self) {
+        // SAFETY: `self` is a live connection
+        unsafe { xpc_connection_activate(self.as_conn_ptr()) }
+    }
+}
+
+impl InactiveConnection {
+    /// Creates a connection to the Mach service `name`.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_create_mach_service`](libxpc_sys::xpc_connection_create_mach_service).
+    #[doc(alias = "xpc_connection_create_mach_service")]
+    #[inline]
+    pub(crate) fn mach_service<T>(name: T) -> Self
+    where
+        T: AsRef<CStr>,
+    {
+        Self::create_mach_service(name.as_ref(), 0)
+    }
+
+    /// Creates a listener on the Mach service `name`. The process's launchd plist must list `name`
+    /// under `MachServices`.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_create_mach_service`](libxpc_sys::xpc_connection_create_mach_service) with
+    /// [`XPC_CONNECTION_MACH_SERVICE_LISTENER`](libxpc_sys::XPC_CONNECTION_MACH_SERVICE_LISTENER).
+    #[doc(alias = "xpc_connection_create_mach_service")]
+    #[inline]
+    pub(crate) fn mach_service_listener<T>(name: T) -> Self
+    where
+        T: AsRef<CStr>,
+    {
+        Self::create_mach_service(
+            name.as_ref(),
+            u64::from(XPC_CONNECTION_MACH_SERVICE_LISTENER),
+        )
+    }
+
+    /// Sets `handler` and activates the connection. `handler` runs on XPC's queue for each event.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_set_event_handler`](libxpc_sys::xpc_connection_set_event_handler) and
+    /// [`xpc_connection_activate`](libxpc_sys::xpc_connection_activate).
+    ///
+    /// # Aborts
+    ///
+    /// Aborts the process if `handler` panics.
+    #[doc(alias = "xpc_connection_activate")]
+    #[inline]
+    pub(crate) fn activate<F>(self, handler: F) -> Retained<Connection>
+    where
+        F: Fn(&Connection, Event<'_>) + Send + Sync + 'static,
+    {
+        self.activate_with(|_| handler)
+    }
+
+    /// Calls `make_handler` with an owned reference to the connection, sets the handler it returns,
+    /// and activates the connection. The handler runs on XPC's queue for each event.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_set_event_handler`](libxpc_sys::xpc_connection_set_event_handler) and
+    /// [`xpc_connection_activate`](libxpc_sys::xpc_connection_activate).
+    ///
+    /// # Aborts
+    ///
+    /// Aborts the process if the handler panics.
+    #[doc(alias = "xpc_connection_activate")]
+    pub(crate) fn activate_with<M, F>(self, make_handler: M) -> Retained<Connection>
+    where
+        M: FnOnce(Retained<Connection>) -> F,
+        F: Fn(&Connection, Event<'_>) + Send + Sync + 'static,
+    {
+        let this = ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so `conn` moves out exactly once
+        let conn = unsafe { ptr::read(&raw const this.conn) };
+        let handler = make_handler(conn.clone());
+        let handle = conn.clone();
+        conn.set_event_handler(move |event| with_event(event, |event| handler(&handle, event)));
+        conn.activate();
+        conn
+    }
+
+    #[inline]
+    fn create_mach_service(name: &CStr, flags: u64) -> Self {
+        // SAFETY: `name` is a C string, and a null queue selects libxpc's default
+        let ptr =
+            unsafe { xpc_connection_create_mach_service(name.as_ptr(), ptr::null_mut(), flags) };
+        Self {
+            // SAFETY: `xpc_connection_create_mach_service` returns a new connection with one
+            // retain
+            conn: unsafe { Retained::from_raw(ptr.cast()) },
+        }
+    }
+}
+
+impl Drop for InactiveConnection {
+    #[inline]
+    fn drop(&mut self) {
+        // libxpc crashes when the last reference to a connection that was never activated goes,
+        // and it tears down a cancelled peer only once the peer is activated
+        self.conn.cancel();
+        self.conn.set_event_handler(|_| {});
+        self.conn.activate();
+    }
+}
+
+impl Event<'_> {
+    /// Converts an event handler's object to an [`Event`], or returns `None` for anything but a
+    /// dictionary, a connection or one of libxpc's global errors.
+    #[inline]
+    fn from_object(event: &Object) -> Option<Event<'_>> {
+        let ty = event.xpc_type();
+        if ty == Ty::Dictionary.value() {
+            // SAFETY: The event is a dictionary
+            Some(Event::Message(unsafe { event.cast_unchecked() }))
+        } else if ty == Ty::Connection.value() {
+            Some(Event::Peer(InactiveConnection {
+                // SAFETY: The event is a connection
+                conn: Retained::retain(unsafe { event.cast_unchecked() }),
+            }))
+        } else if ty == Ty::Error.value() {
+            // SAFETY: libxpc only delivers its global error objects to event handlers
+            Some(Event::Error(unsafe { Error::from_global(event) }))
+        } else {
+            None
+        }
+    }
+}
+
+/// Calls `f` with the event, unless it is a kind of object no handler receives.
+#[inline]
+fn with_event(object: &Object, f: impl FnOnce(Event<'_>)) {
+    if let Some(event) = Event::from_object(object) {
+        f(event);
+    }
+}
+
+/// Lets a reply block, which libxpc sees as reusable, run a `FnOnce`.
+struct TakeOnce<F>(UnsafeCell<Option<F>>);
+
+impl<F: FnOnce(Result<&Dictionary, Error>)> TakeOnce<F> {
+    /// Calls the function with a reply or error, unless an earlier call already took it.
+    ///
+    /// # Safety
+    ///
+    /// No other call may run at the same time.
+    #[inline]
+    unsafe fn deliver(&self, event: &Object) {
+        if let Some(reply) = reply_event(event) {
+            // SAFETY: The caller guarantees this is the only access
+            if let Some(handler) = unsafe { (*self.0.get()).take() } {
+                handler(reply);
+            }
+        }
+    }
+}
+
+/// Converts a reply handler's object to the reply or error, or returns `None` for any other object.
+#[inline]
+fn reply_event(event: &Object) -> Option<Result<&Dictionary, Error>> {
+    let ty = event.xpc_type();
+    if ty == Ty::Dictionary.value() {
+        // SAFETY: The event is a dictionary
+        Some(Ok(unsafe { event.cast_unchecked() }))
+    } else if ty == Ty::Error.value() {
+        // SAFETY: libxpc only delivers its global error objects to reply handlers
+        Some(Err(unsafe { Error::from_global(event) }))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn anonymous_listener() -> InactiveConnection {
+    use libxpc_sys::xpc_connection_create;
+
+    // SAFETY: A null name and queue create an anonymous listener on libxpc's default queue
+    let ptr = unsafe { xpc_connection_create(ptr::null(), ptr::null_mut()) };
+    InactiveConnection {
+        // SAFETY: `xpc_connection_create` returns a new connection with one retain
+        conn: unsafe { Retained::from_raw(ptr.cast()) },
+    }
+}
+
+/// Connects to an anonymous listener.
+#[cfg(test)]
+pub(crate) fn connect_to(listener: &Connection) -> InactiveConnection {
+    use libxpc_sys::{xpc_connection_create_from_endpoint, xpc_endpoint_create, xpc_release};
+
+    // SAFETY: `listener` is a live anonymous listener, the endpoint is released after the
+    // connection takes its own reference, and the new connection comes with one retain
+    unsafe {
+        let endpoint = xpc_endpoint_create(listener.as_conn_ptr());
+        let ptr = xpc_connection_create_from_endpoint(endpoint);
+        xpc_release(endpoint.cast());
+        InactiveConnection {
+            conn: Retained::from_raw(ptr.cast()),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn endpoint() -> Retained<Object> {
+    use libxpc_sys::xpc_endpoint_create;
+
+    let listener = anonymous_listener().activate(|_, _| {});
+    // SAFETY: `listener` is a live anonymous listener, and the endpoint comes with one retain
+    let endpoint =
+        unsafe { Retained::from_raw(xpc_endpoint_create(listener.as_conn_ptr()).cast()) };
+    listener.cancel();
+    endpoint
+}
+
+#[cfg(test)]
+mod tests;

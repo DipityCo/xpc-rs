@@ -1,0 +1,83 @@
+//! Safe bindings to Apple's [XPC](https://developer.apple.com/documentation/xpc), the
+//! macOS library for messages between processes.
+//!
+//! A service registers a Mach service name with launchd, which starts the service when a
+//! client first connects. Client and service exchange messages over the connection. Each
+//! message is a [`Dictionary`](message::Dictionary) of typed values, and a request can carry
+//! a reply back to the client that sent it.
+//!
+//! XPC objects are reference counted. A borrowed object is a plain reference, such as
+//! `&Dictionary`, and a [`Retained`](rc::Retained) owns one reference. A handler borrows
+//! each message for the length of its call, and [`to_owned`](ToOwned::to_owned) keeps one
+//! longer.
+//!
+//! Handlers run on XPC's threads. A connection delivers its events one at a time, and a
+//! panic in any handler aborts the process.
+//!
+//! ## Examples
+//!
+//! A client that sends a request and waits for its reply:
+//!
+//! ```no_run
+//! use xpc::{connection::PeerConnection, message::Dictionary};
+//!
+//! let connection = PeerConnection::connect(c"com.example.echo", |_connection, message| println!("{message:?}"));
+//! let request = Dictionary::builder().insert_string(c"hello", c"hi").build();
+//! let reply = connection.send_message_with_reply_sync(&request);
+//! ```
+//!
+//! A service that echoes each request back:
+//!
+//! ```no_run
+//! use xpc::connection::Listener;
+//!
+//! let _listener = Listener::listen(c"com.example.echo", |incoming| {
+//!     let Ok(incoming) = incoming else { return };
+//!     incoming.activate(|connection, message| {
+//!         let Ok(request) = message else { return };
+//!         match request.create_reply() {
+//!             Some(reply) => reply.insert(c"echo", request).send(),
+//!             None => connection.send_message(request),
+//!         }
+//!     })
+//!     .detach();
+//! });
+//! loop {
+//!     std::thread::park();
+//! }
+//! ```
+//!
+//! The service's launchd plist must list `com.example.echo` under `MachServices`.
+//!
+//! ## Crate features
+//!
+//! - `stream`, on by default, enables [`connection::stream`].
+//!
+//! ## Supported operating systems
+//!
+//! The crate supports macOS 12 and later.
+
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(
+    not(feature = "stream"),
+    allow(
+        rustdoc::broken_intra_doc_links,
+        reason = "the docs link to `connection::stream`, which needs the `stream` feature"
+    )
+)]
+
+#[expect(unsafe_code, reason = "implements the Apple block ABI")]
+mod block;
+pub mod connection;
+#[expect(unsafe_code, reason = "reads libxpc's error objects")]
+pub mod error;
+#[expect(unsafe_code, reason = "calls libxpc's connection functions")]
+mod low_level;
+#[expect(unsafe_code, reason = "calls libxpc's value functions")]
+pub mod message;
+#[expect(unsafe_code, reason = "turns libxpc pointers into object references")]
+pub mod object;
+#[expect(unsafe_code, reason = "retains and releases libxpc objects")]
+pub mod rc;
+#[cfg(test)]
+mod tests;

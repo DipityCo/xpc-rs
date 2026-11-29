@@ -1,0 +1,232 @@
+//! Reference counting for XPC objects.
+
+use std::{borrow::Borrow, fmt, mem::ManuallyDrop, ops::Deref, ptr::NonNull};
+
+use libxpc_sys::{xpc_object_t, xpc_release, xpc_retain};
+
+use crate::object::Object;
+
+/// An XPC object type.
+pub trait XpcObject: sealed::Sealed + Sized {
+    /// Returns the object as an [`Object`].
+    #[inline]
+    fn as_object(&self) -> &Object {
+        // SAFETY: Every XPC type is a view of an XPC object, and `Object` is a view of any of them
+        unsafe { &*std::ptr::from_ref(self).cast() }
+    }
+}
+
+pub(crate) mod sealed {
+    use crate::object::Ty;
+
+    pub trait Sealed {
+        /// Holds the object's XPC type, or `None` for `Object`, which can hold any type.
+        #[doc(hidden)]
+        const TY: Option<Ty>;
+    }
+}
+
+pub(crate) fn debug_assert_is<T: XpcObject>(obj: &Object) {
+    debug_assert!(
+        T::TY.as_ref().is_none_or(|ty| obj.is_ty(ty)),
+        "XPC object is not a {}",
+        std::any::type_name::<T>(),
+    );
+}
+
+/// An owned reference to an XPC object.
+///
+/// Dropping it releases the reference.
+#[doc(alias = "xpc_release")]
+pub struct Retained<T: XpcObject> {
+    ptr: NonNull<T>,
+}
+
+impl<T: XpcObject> Retained<T> {
+    /// Returns a new owned reference to `obj`.
+    ///
+    /// This corresponds to [`xpc_retain`](libxpc_sys::xpc_retain).
+    #[doc(alias = "xpc_retain")]
+    #[must_use]
+    pub fn retain(obj: &T) -> Self {
+        let ptr = NonNull::from(obj);
+        // SAFETY: `obj` borrows a live XPC object
+        unsafe { xpc_retain(ptr.as_ptr().cast()) };
+        Self { ptr }
+    }
+
+    /// # Safety
+    ///
+    /// `ptr` must be a non-null XPC object of type `T`, and the caller must give up one retain on
+    /// it.
+    pub(crate) unsafe fn from_raw(ptr: xpc_object_t) -> Self {
+        // SAFETY: The caller guarantees `ptr` is a live XPC object
+        debug_assert_is::<T>(unsafe { Object::from_ptr(ptr) });
+        Self {
+            // SAFETY: The caller guarantees `ptr` is non-null
+            ptr: unsafe { NonNull::new_unchecked(ptr.cast()) },
+        }
+    }
+
+    /// Converts to a `Retained<Object>`.
+    #[must_use]
+    #[inline]
+    pub fn into_object(this: Self) -> Retained<Object> {
+        // SAFETY: Every XPC object is an `Object`
+        unsafe { Self::cast_unchecked(this) }
+    }
+
+    /// # Safety
+    ///
+    /// The object must be a `U`.
+    pub(crate) unsafe fn cast_unchecked<U: XpcObject>(this: Self) -> Retained<U> {
+        // SAFETY: `this` holds a retain, so the object is alive
+        debug_assert_is::<U>(unsafe { Object::from_ptr(this.ptr.as_ptr().cast()) });
+        let this = ManuallyDrop::new(this);
+        Retained {
+            ptr: this.ptr.cast(),
+        }
+    }
+}
+
+impl<T: XpcObject> Deref for Retained<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        // SAFETY: The retain this handle holds keeps the object alive for as long as `self`
+        unsafe { self.ptr.as_ref() }
+    }
+}
+
+impl<T: XpcObject> AsRef<T> for Retained<T> {
+    fn as_ref(&self) -> &T {
+        self
+    }
+}
+
+impl<T: XpcObject> Borrow<T> for Retained<T> {
+    fn borrow(&self) -> &T {
+        self
+    }
+}
+
+impl<T: XpcObject> Clone for Retained<T> {
+    fn clone(&self) -> Self {
+        Self::retain(self)
+    }
+}
+
+impl<T: XpcObject> Drop for Retained<T> {
+    fn drop(&mut self) {
+        // SAFETY: This handle owns one retain on the object
+        unsafe { xpc_release(self.ptr.as_ptr().cast()) }
+    }
+}
+
+impl<T: XpcObject + fmt::Debug> fmt::Debug for Retained<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        (**self).fmt(f)
+    }
+}
+
+// SAFETY: libxpc retains and releases objects atomically. Clones on different threads share one
+// object, which the `Sync` reasoning covers.
+unsafe impl<T: XpcObject> Send for Retained<T> {}
+
+// SAFETY: libxpc objects allow concurrent reads. The crate mutates a shared object only to send,
+// copy or create a reply to a received message, and each of those takes that message's lock from
+// `Dictionary::lock`.
+unsafe impl<T: XpcObject> Sync for Retained<T> {}
+
+/// Defines the XPC object type `$name`. The type has no size, so `&$name` is the `xpc_object_t`
+/// itself. Its `PhantomData` marker makes the type `!Send`, `!Sync` and `!Unpin`, and [`Retained`]
+/// is the thread-safe owner.
+macro_rules! xpc_object {
+    (@ty) => { None };
+    (@ty $ty:ident) => { Some($crate::object::Ty::$ty) };
+    (@upcast $name:ident) => {};
+    (@upcast $name:ident $ty:ident) => {
+        impl From<$crate::rc::Retained<$name>> for $crate::rc::Retained<$crate::object::Object> {
+            #[inline]
+            fn from(value: $crate::rc::Retained<$name>) -> Self {
+                $crate::rc::Retained::into_object(value)
+            }
+        }
+    };
+    (@define $(#[$meta:meta])* $vis:vis $name:ident $(: $ty:ident)?) => {
+        $(#[$meta])*
+        #[repr(C)]
+        $vis struct $name {
+            _data: [u8; 0],
+            _marker: std::marker::PhantomData<(*mut u8, std::marker::PhantomPinned)>,
+        }
+
+        impl $name {
+            #[inline]
+            #[expect(clippy::allow_attributes, reason = "only some expansions leave it unused")]
+            #[allow(dead_code, reason = "not every type reads its own pointer")]
+            pub(crate) fn as_ptr(&self) -> libxpc_sys::xpc_object_t {
+                std::ptr::from_ref(self).cast_mut().cast()
+            }
+
+            /// Returns the object as an [`Object`](crate::object::Object).
+            #[inline]
+            #[must_use]
+            $vis fn as_object(&self) -> &$crate::object::Object {
+                $crate::rc::XpcObject::as_object(self)
+            }
+        }
+
+        impl $crate::rc::sealed::Sealed for $name {
+            const TY: Option<$crate::object::Ty> = $crate::rc::xpc_object!(@ty $($ty)?);
+        }
+
+        impl $crate::rc::XpcObject for $name {}
+
+        impl AsRef<$name> for $name {
+            #[inline]
+            fn as_ref(&self) -> &Self {
+                self
+            }
+        }
+
+        impl ToOwned for $name {
+            type Owned = $crate::rc::Retained<$name>;
+
+            #[inline]
+            fn to_owned(&self) -> Self::Owned {
+                $crate::rc::Retained::retain(self)
+            }
+        }
+    };
+    // For types whose `Debug` prints their value instead of their address
+    ($(#[$meta:meta])* $vis:vis $name:ident $(: $ty:ident)?, custom_debug) => {
+        $crate::rc::xpc_object!(@define $(#[$meta])* $vis $name $(: $ty)?);
+        $crate::rc::xpc_object!(@upcast $name $($ty)?);
+    };
+    // For crate-private types, whose upcast would show in `Retained`'s public docs
+    ($(#[$meta:meta])* $vis:vis $name:ident $(: $ty:ident)?, internal) => {
+        $crate::rc::xpc_object!(@define $(#[$meta])* $vis $name $(: $ty)?);
+        $crate::rc::xpc_object!(@debug $name);
+    };
+    ($(#[$meta:meta])* $vis:vis $name:ident $(: $ty:ident)?) => {
+        $crate::rc::xpc_object!(@define $(#[$meta])* $vis $name $(: $ty)?);
+        $crate::rc::xpc_object!(@upcast $name $($ty)?);
+        $crate::rc::xpc_object!(@debug $name);
+    };
+    (@debug $name:ident) => {
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_tuple(stringify!($name)).field(&self.as_ptr()).finish()
+            }
+        }
+    };
+}
+pub(crate) use xpc_object;
+
+#[cfg(all(test, debug_assertions))]
+#[expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "tests call unsafe internals on inputs they build"
+)]
+mod tests;

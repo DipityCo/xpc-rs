@@ -1,0 +1,11 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["examples"]
+
+[workspace.package]
+authors         = ["Jacob Hull <jacob@planethull.com>"]
+edition         = "2024"
+rust-version    = "1.90"
+repository      = "https://github.com/jakedipity/xpc-rs"
+license         = "MPL-2.0"

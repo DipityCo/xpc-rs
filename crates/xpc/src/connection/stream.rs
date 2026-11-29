@@ -1,0 +1,227 @@
+//! Connections as async streams.
+//!
+//! ```no_run
+//! # async fn run() -> Result<(), xpc::error::Error> {
+//! use xpc::{connection::stream::PeerConnection, message::Dictionary};
+//!
+//! let connection = PeerConnection::connect(c"com.example.echo");
+//! let request = Dictionary::builder().insert_string(c"hello", c"hi").build();
+//! let reply = connection.send_message_with_reply(request).await?;
+//! println!("{reply:?}");
+//! # Ok(()) }
+//! ```
+//!
+//! ```no_run
+//! # async fn run() {
+//! use futures::StreamExt;
+//! use xpc::connection::stream::Listener;
+//!
+//! let mut listener = Listener::listen(c"com.example.echo");
+//! while let Some(Ok(mut connection)) = listener.next().await {
+//!     while let Some(Ok(request)) = connection.next().await {
+//!         match request.create_reply() {
+//!             Some(reply) => reply.insert(c"echo", &request).send(),
+//!             None => connection.send_message(&request),
+//!         }
+//!     }
+//! }
+//! # }
+//! ```
+
+#![forbid(unsafe_code)]
+
+use std::{
+    ffi::CStr,
+    future::Future,
+    pin::Pin,
+    task::{Context, Poll},
+};
+
+use futures_channel::{
+    mpsc::{UnboundedReceiver, unbounded},
+    oneshot,
+};
+use futures_core::Stream;
+
+use crate::{
+    connection::{self, IncomingConnection},
+    error::Error,
+    low_level::InactiveConnection,
+    message::Dictionary,
+    rc::Retained,
+};
+
+type Item = Result<Retained<Dictionary>, Error>;
+
+/// An XPC connection as an async stream of messages.
+///
+/// It yields the messages the other side sends and ends once the connection is invalid. Replies go
+/// to the [`Reply`] of their request. Dropping it cancels the connection.
+#[derive(Debug)]
+pub struct PeerConnection {
+    connection: connection::PeerConnection,
+    messages: UnboundedReceiver<Item>,
+}
+
+/// A future for the reply to a message.
+///
+/// It resolves to the reply, or to the error that kept it from arriving.
+#[derive(Debug)]
+#[must_use = "dropping a `Reply` discards the reply"]
+pub struct Reply {
+    reply: oneshot::Receiver<Item>,
+}
+
+/// A listener on a Mach service, as an async stream of peer connections.
+///
+/// Dropping it stops listening.
+#[derive(Debug)]
+pub struct Listener {
+    _listener: connection::Listener,
+    connections: UnboundedReceiver<Result<PeerConnection, Error>>,
+}
+
+impl PeerConnection {
+    /// Connects to the Mach service `name`.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_create_mach_service`](libxpc_sys::xpc_connection_create_mach_service).
+    #[doc(alias = "xpc_connection_create_mach_service")]
+    #[inline]
+    pub fn connect<T>(name: T) -> Self
+    where
+        T: AsRef<CStr>,
+    {
+        Self::start(InactiveConnection::mach_service(name))
+    }
+
+    /// Sends `dict` without waiting for it to be delivered.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_send_message`](libxpc_sys::xpc_connection_send_message).
+    ///
+    /// # Aborts
+    ///
+    /// Aborts the process if `dict` is a request received on another connection that still awaits
+    /// its reply.
+    #[doc(alias = "xpc_connection_send_message")]
+    #[inline]
+    pub fn send_message<T>(&self, dict: T)
+    where
+        T: AsRef<Dictionary>,
+    {
+        self.connection.send_message(dict);
+    }
+
+    /// Sends `dict` and returns a future for its reply. The message goes out before this returns.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_send_message_with_reply`](libxpc_sys::xpc_connection_send_message_with_reply).
+    ///
+    /// # Aborts
+    ///
+    /// Aborts the process if `dict` is a request received on another connection that still awaits
+    /// its reply.
+    #[doc(alias = "xpc_connection_send_message_with_reply")]
+    pub fn send_message_with_reply<T>(&self, dict: T) -> Reply
+    where
+        T: AsRef<Dictionary>,
+    {
+        let (tx, reply) = oneshot::channel();
+        self.connection
+            .send_message_with_reply(dict, move |message| {
+                // Fails only once the `Reply` is gone, and then nobody wants the answer
+                let _ = tx.send(message.map(Dictionary::to_owned));
+            });
+        Reply { reply }
+    }
+
+    fn start(inactive: InactiveConnection) -> Self {
+        let (handler, messages) = forward();
+        Self {
+            connection: connection::PeerConnection::start(inactive, handler),
+            messages,
+        }
+    }
+
+    fn from_incoming(incoming: IncomingConnection) -> Self {
+        let (handler, messages) = forward();
+        Self {
+            connection: incoming.activate(handler),
+            messages,
+        }
+    }
+}
+
+impl Listener {
+    /// Listens on the Mach service `name`. The process's launchd plist must list `name` under
+    /// `MachServices`.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_create_mach_service`](libxpc_sys::xpc_connection_create_mach_service) with
+    /// [`XPC_CONNECTION_MACH_SERVICE_LISTENER`](libxpc_sys::XPC_CONNECTION_MACH_SERVICE_LISTENER).
+    #[doc(alias = "xpc_connection_create_mach_service")]
+    #[inline]
+    pub fn listen<T>(name: T) -> Self
+    where
+        T: AsRef<CStr>,
+    {
+        Self::start(InactiveConnection::mach_service_listener(name))
+    }
+
+    fn start(inactive: InactiveConnection) -> Self {
+        let (tx, connections) = unbounded();
+        let listener = connection::Listener::start(inactive, move |incoming| {
+            // Fails only once the listener is gone, and then the connection is dropped and cancelled
+            let _ = tx.unbounded_send(incoming.map(PeerConnection::from_incoming));
+        });
+        Self {
+            _listener: listener,
+            connections,
+        }
+    }
+}
+
+fn forward() -> (
+    impl Fn(&connection::PeerConnection, Result<&Dictionary, Error>) + Send + Sync + 'static,
+    UnboundedReceiver<Item>,
+) {
+    let (tx, messages) = unbounded();
+    let handler = move |_: &connection::PeerConnection, message: Result<&Dictionary, Error>| {
+        // Fails only once the receiver is gone, and then there is nobody to deliver to
+        let _ = tx.unbounded_send(message.map(Dictionary::to_owned));
+    };
+    (handler, messages)
+}
+
+impl Future for Reply {
+    type Output = Item;
+
+    #[inline]
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.reply)
+            .poll(cx)
+            .map(|reply| reply.unwrap_or_else(|_| Err(Error::connection_invalid())))
+    }
+}
+
+impl Stream for PeerConnection {
+    type Item = Item;
+
+    #[inline]
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.messages).poll_next(cx)
+    }
+}
+
+impl Stream for Listener {
+    type Item = Result<PeerConnection, Error>;
+
+    #[inline]
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.connections).poll_next(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests;
