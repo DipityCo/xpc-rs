@@ -40,7 +40,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    ffi::CStr,
+    ffi::{CStr, CString},
     future::Future,
     io,
     pin::Pin,
@@ -120,6 +120,31 @@ pub struct Sender {
 #[must_use = "dropping a `Reply` discards the reply"]
 pub struct Reply {
     reply: oneshot::Receiver<Item>,
+}
+
+/// A future that resolves once no message sent before its barrier is still waiting to go out.
+///
+/// Await it before exiting, or before work that must follow the messages, since sending returns
+/// before a message leaves the process.
+///
+/// ```no_run
+/// # async fn run() {
+/// use xpc::{connection::stream::PeerConnection, message::Dictionary};
+///
+/// let connection = PeerConnection::connect(c"com.example.log");
+/// connection.send_message(Dictionary::builder().insert_string(c"event", c"exiting").build());
+/// connection.send_barrier().await;
+/// // The message has left the process, so exiting now doesn't lose it
+/// # }
+/// ```
+///
+/// The messages went out, or the connection was cancelled or became invalid and libxpc discarded
+/// them, so resolving doesn't mean they were sent. It also resolves if libxpc drops the barrier
+/// without running it.
+#[derive(Debug)]
+#[must_use = "dropping a `Barrier` discards the barrier's completion"]
+pub struct Barrier {
+    done: oneshot::Receiver<()>,
 }
 
 /// A listener on a Mach service, or an anonymous one, as an async stream of peer connections.
@@ -211,6 +236,43 @@ impl PeerConnection {
         let (handler, reply) = reply();
         self.connection.send_message_with_reply(dict, handler);
         reply
+    }
+
+    /// Issues a barrier and returns a future that resolves once every message sent before it has
+    /// gone out, as described on [`Barrier`]. The barrier is issued before this returns.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_send_barrier`](libxpc_sys::xpc_connection_send_barrier).
+    #[doc(alias = "xpc_connection_send_barrier")]
+    pub fn send_barrier(&self) -> Barrier {
+        let (handler, done) = barrier();
+        self.connection.send_barrier(handler);
+        done
+    }
+
+    /// Returns the name of the Mach service the connection was created for, or `None` for a
+    /// connection that a [`Listener`] yielded. It identifies the connection in logs.
+    ///
+    /// This corresponds to [`xpc_connection_get_name`](libxpc_sys::xpc_connection_get_name).
+    #[doc(alias = "xpc_connection_get_name")]
+    #[must_use]
+    #[inline]
+    pub fn name(&self) -> Option<&CStr> {
+        self.connection.name()
+    }
+
+    /// Returns a description of why the connection was invalidated, or `None` while it is valid,
+    /// as [`connection::PeerConnection::invalidation_reason`] does. Read it once the stream yields
+    /// [`ErrorKind::ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid), to log why
+    /// the connection closed.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_copy_invalidation_reason`](libxpc_sys::xpc_connection_copy_invalidation_reason).
+    #[doc(alias = "xpc_connection_copy_invalidation_reason")]
+    #[must_use]
+    #[inline]
+    pub fn invalidation_reason(&self) -> Option<CString> {
+        self.connection.invalidation_reason()
     }
 
     /// Returns a [`Sender`] for this connection, which other tasks can send on while one task
@@ -321,6 +383,14 @@ impl Sender {
         let (handler, reply) = reply();
         self.sender.send_message_with_reply(dict, handler);
         reply
+    }
+
+    /// Issues a barrier and returns a future for it, as [`PeerConnection::send_barrier`] does.
+    #[doc(alias = "xpc_connection_send_barrier")]
+    pub fn send_barrier(&self) -> Barrier {
+        let (handler, done) = barrier();
+        self.sender.send_barrier(handler);
+        done
     }
 }
 
@@ -522,6 +592,13 @@ fn reply() -> (
     (handler, Reply { reply })
 }
 
+fn barrier() -> (impl FnOnce() + Send + 'static, Barrier) {
+    let (tx, done) = oneshot::channel();
+    // Fails only once the `Barrier` is gone, and then nobody is waiting
+    let handler = move || _ = tx.send(());
+    (handler, Barrier { done })
+}
+
 fn forward() -> (
     impl Fn(&connection::PeerConnection, Result<&Dictionary, Error>) + Send + Sync + 'static,
     UnboundedReceiver<Item>,
@@ -542,6 +619,16 @@ impl Future for Reply {
         Pin::new(&mut self.reply)
             .poll(cx)
             .map(|reply| reply.unwrap_or_else(|_| Err(Error::connection_invalid())))
+    }
+}
+
+impl Future for Barrier {
+    type Output = ();
+
+    #[inline]
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        // A cancelled channel means libxpc dropped the barrier, and nothing is left to wait for
+        Pin::new(&mut self.done).poll(cx).map(|_| ())
     }
 }
 

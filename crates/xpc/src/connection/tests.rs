@@ -468,6 +468,20 @@ fn panic_in_reply_handler_aborts() {
 }
 
 #[test]
+fn panic_in_barrier_aborts() {
+    if !in_child() {
+        let signal = signal_from_child("connection::tests::panic_in_barrier_aborts");
+        assert_eq!(signal, Some(SIGABRT));
+        return;
+    }
+
+    let listener = replying_listener();
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    client.send_barrier(|| panic!("barrier panic"));
+    std::thread::sleep(TIMEOUT);
+}
+
+#[test]
 fn panic_while_dropping_handler_aborts() {
     struct PanicOnDrop;
 
@@ -1038,4 +1052,160 @@ fn a_mach_service_listener_makes_an_endpoint_without_checking_in() {
     let listener = Listener::listen(MISSING, |_| {});
     let client = PeerConnection::connect_endpoint(&listener.endpoint(), |_, _| {});
     let _ = client.send_message_with_reply_sync(message());
+}
+
+#[test]
+fn barriers_run_after_earlier_messages() {
+    let listener = replying_listener();
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    client.send_message(message());
+
+    let (tx, rx) = mpsc::channel();
+    let first = tx.clone();
+    client.send_barrier(move || _ = first.send("connection"));
+    client.sender().send_barrier(move || _ = tx.send("sender"));
+
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), "connection");
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), "sender");
+}
+
+#[test]
+fn barriers_wait_for_the_handler_that_sent_them() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // libxpc runs a barrier on the connection's queue, after the handler call that sent it
+    let listener = replying_listener();
+    let (tx, rx) = mpsc::channel();
+    let client = PeerConnection::start(listener.connect(), move |conn, message| {
+        if message.is_ok() {
+            let returned = Arc::new(AtomicBool::new(false));
+            let seen = Arc::clone(&returned);
+            let tx = tx.clone();
+            conn.send_barrier(move || _ = tx.send(seen.load(Ordering::SeqCst)));
+            std::thread::sleep(Duration::from_millis(100));
+            returned.store(true, Ordering::SeqCst);
+        }
+    });
+    client.send_message(message());
+    assert!(rx.recv_timeout(TIMEOUT).unwrap());
+}
+
+#[test]
+fn barriers_drop_their_captures_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountDrops(Arc<AtomicUsize>);
+
+    impl Drop for CountDrops {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn wait_for(drops: &AtomicUsize, count: usize) {
+        let deadline = Instant::now() + TIMEOUT;
+        while drops.load(Ordering::SeqCst) < count && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(drops.load(Ordering::SeqCst), count);
+    }
+
+    let listener = replying_listener();
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    let drops = Arc::new(AtomicUsize::new(0));
+    let (tx, rx) = mpsc::channel();
+
+    let guard = CountDrops(Arc::clone(&drops));
+    let ran = tx.clone();
+    client.send_barrier(move || {
+        let _ = &guard;
+        let _ = ran.send(());
+    });
+    rx.recv_timeout(TIMEOUT).unwrap();
+    wait_for(&drops, 1);
+
+    client.cancel();
+    let guard = CountDrops(Arc::clone(&drops));
+    client.sender().send_barrier(move || {
+        let _ = &guard;
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(TIMEOUT).unwrap();
+    wait_for(&drops, 2);
+}
+
+#[test]
+fn barriers_run_on_closed_connections() {
+    let listener = replying_listener();
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    let sender = client.sender();
+    let (tx, rx) = mpsc::channel();
+    for _ in 0..100 {
+        client.send_message(message());
+    }
+    let pending = tx.clone();
+    client.send_barrier(move || _ = pending.send("pending"));
+    client.cancel();
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), "pending");
+
+    let cancelled = tx.clone();
+    client.send_barrier(move || _ = cancelled.send("cancelled"));
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), "cancelled");
+
+    drop(client);
+    sender.send_barrier(move || _ = tx.send("dropped"));
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), "dropped");
+
+    let (tx, rx) = mpsc::channel();
+    let missing = PeerConnection::connect(MISSING, move |_, message| {
+        let _ = tx.send(message.err().map(|error| error.kind()));
+    });
+    missing.send_message(message());
+    assert_eq!(
+        rx.recv_timeout(TIMEOUT).unwrap(),
+        Some(ErrorKind::ConnectionInvalid)
+    );
+    let (tx, rx) = mpsc::channel();
+    missing.send_barrier(move || _ = tx.send("invalid"));
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), "invalid");
+    assert!(missing.invalidation_reason().is_some());
+}
+
+#[test]
+fn names_come_from_the_service() {
+    let named = PeerConnection::connect(MISSING, |_, _| {});
+    assert_eq!(named.name(), Some(MISSING));
+
+    let (tx, rx) = mpsc::channel();
+    let listener = Listener::start(anonymous_listener(), move |peer| {
+        if let Ok(peer) = peer {
+            let tx = tx.clone();
+            peer.activate(move |conn, message| {
+                if message.is_ok() {
+                    let _ = tx.send(conn.name().map(ToOwned::to_owned));
+                }
+            })
+            .detach();
+        }
+    });
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    client.send_message(message());
+    assert_eq!(client.name(), None);
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), None);
+}
+
+#[test]
+fn invalidation_reasons_appear_once_invalid() {
+    let listener = replying_listener();
+    let (tx, rx) = mpsc::channel();
+    let client = PeerConnection::start(listener.connect(), move |conn, message| {
+        if message.is_err() {
+            let _ = tx.send(conn.invalidation_reason());
+        }
+    });
+    assert_eq!(client.invalidation_reason(), None);
+    client.cancel();
+    let reason = rx.recv_timeout(TIMEOUT).unwrap();
+    assert!(reason.is_some_and(|reason| !reason.is_empty()));
 }

@@ -47,6 +47,13 @@ fn unexpected_events_are_dropped() {
         once.deliver(reply.as_object());
     }
     assert_eq!(calls.get(), 1);
+
+    let barrier = TakeOnce(UnsafeCell::new(Some(|| calls.set(calls.get() + 1))));
+    unsafe {
+        barrier.run();
+        barrier.run();
+    }
+    assert_eq!(calls.get(), 2);
 }
 
 #[test]
