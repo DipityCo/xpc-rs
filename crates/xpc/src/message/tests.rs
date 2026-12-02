@@ -37,10 +37,7 @@ fn debug_shows_values() {
         format!("{uuid:?}"),
         "Uuid(01234567-89ab-cdef-0123-456789abcdef)"
     );
-    assert_eq!(
-        format!("{:?}", Message::from(endpoint())),
-        "Other(\"endpoint\")"
-    );
+    assert_eq!(format!("{:?}", Message::from(endpoint())), "<endpoint>");
 }
 
 #[test]
@@ -89,11 +86,17 @@ fn every_variant_converts() {
 }
 
 #[test]
-fn objects_without_a_value_debug_as_their_address() {
+fn objects_without_a_value_debug_as_their_description() {
     use std::borrow::Borrow;
 
     let data = Data::new(b"d");
-    assert!(format!("{:?}", Array::builder().build()).starts_with("Array(0x"));
+    let dict = Dictionary::builder().insert_int64(c"key", 1).build();
+    let debug = format!("{dict:?}");
+    assert!(debug.starts_with("<dictionary: 0x"), "{debug}");
+    assert!(debug.contains(r#""key" => <int64: "#), "{debug}");
+    let debug = format!("{:?}", Array::builder().push_int64(1).build());
+    assert!(debug.starts_with("<array: 0x"), "{debug}");
+    assert!(debug.contains("0: <int64: "), "{debug}");
     let borrowed: &Data = data.borrow();
     assert_eq!(borrowed.as_slice(), b"d");
 }
@@ -136,4 +139,67 @@ fn builders_take_every_kind_of_value() {
         .build();
     assert!(matches!(dict.get(c"other"), Some(MessageRef::Other(_))));
     assert!(matches!(dict.get(c"message"), Some(MessageRef::Data(d)) if d.as_slice() == b"m"));
+}
+
+#[test]
+fn values_compare_by_content() {
+    let dict = |n| Dictionary::builder().insert_int64(c"n", n).build();
+    assert_eq!(dict(1), dict(1));
+    assert_ne!(dict(1), dict(2));
+    assert_eq!(*dict(1), *dict(1));
+    assert_eq!(Message::from(dict(1)), Message::from(dict(1)));
+    assert_eq!(MessageRef::from(&*dict(1)), MessageRef::from(&*dict(1)));
+    assert_ne!(Message::from(Int64::new(1)), Message::from(Uint64::new(1)));
+
+    let nan = Double::new(f64::NAN);
+    assert_ne!(nan, nan);
+    let holds_nan = Array::builder().push(&nan).build();
+    assert_ne!(holds_nan, holds_nan);
+    assert_eq!(Double::new(0.0), Double::new(-0.0));
+    let first = endpoint();
+    assert_eq!(first, first.clone());
+    assert_ne!(first, endpoint());
+}
+
+#[test]
+fn equal_values_hash_the_same() {
+    use std::{
+        collections::HashSet,
+        hash::{BuildHasher, RandomState},
+        os::fd::AsFd,
+    };
+
+    fn check<T>(a: Retained<T>, b: Retained<T>, other: Retained<T>)
+    where
+        T: crate::rc::XpcObject + Eq + std::hash::Hash + std::fmt::Debug,
+    {
+        let state = RandomState::new();
+        assert_eq!(a, b);
+        assert_eq!(state.hash_one(&a), state.hash_one(&b));
+        assert_eq!(state.hash_one(&*a), state.hash_one(&a));
+        assert_ne!(a, other);
+        let set: HashSet<_> = [a, b, other].into();
+        assert_eq!(set.len(), 2);
+    }
+
+    check(Bool::new(true), Bool::new(true), Bool::new(false));
+    check(Data::new(b"a"), Data::new(b"a"), Data::new(b"b"));
+    check(
+        Date::from_unix_nanos(1),
+        Date::from_unix_nanos(1),
+        Date::from_unix_nanos(2),
+    );
+    check(Int64::new(1), Int64::new(1), Int64::new(2));
+    check(String::new(c"a"), String::new(c"a"), String::new(c"b"));
+    check(Uint64::new(1), Uint64::new(1), Uint64::new(2));
+    check(Uuid::new([1; 16]), Uuid::new([1; 16]), Uuid::new([2; 16]));
+    assert_eq!(Null::new(), Null::new());
+    let state = RandomState::new();
+    assert_eq!(state.hash_one(Null::new()), state.hash_one(Null::new()));
+
+    let file = std::fs::File::open("/dev/null").unwrap();
+    let fd = Fd::new(file.as_fd()).unwrap();
+    assert_eq!(fd, fd.clone());
+    assert_eq!(state.hash_one(&fd), state.hash_one(fd.clone()));
+    assert_ne!(fd, Fd::new(file.as_fd()).unwrap());
 }

@@ -1,6 +1,6 @@
 use std::{
-    cell::Cell,
-    ffi::{c_char, c_int, c_ulong, c_void},
+    cell::{Cell, UnsafeCell},
+    ffi::{CStr, c_char, c_int, c_ulong, c_void},
     marker::PhantomData,
     mem::{self, ManuallyDrop},
     panic::{self, AssertUnwindSafe},
@@ -17,10 +17,8 @@ const BLOCK_HAS_SIGNATURE: c_int = 1 << 30;
 /// `_Block_copy` moves a block into memory from `malloc`, which guarantees this alignment.
 const MALLOC_ALIGN: usize = 16;
 
-/// Encodes the block type `void (^)(xpc_object_t)` as clang does for C.
-const SIGNATURE: &std::ffi::CStr = c"v16@?0^v8";
-
-/// Builds a stack block that calls `handler`, and passes the block to `call` to hand to libxpc.
+/// Builds a stack block of type `void (^)(xpc_object_t)` that calls `handler`, and passes the
+/// block to `call` to hand to libxpc.
 ///
 /// When libxpc copies the block with `_Block_copy`, the heap copy takes `handler` and runs it on
 /// libxpc's threads. A panic in `handler` or its drop aborts the process. If libxpc never copies
@@ -31,40 +29,91 @@ where
     F: Fn(&Object),
     C: FnOnce(*mut c_void) -> R,
 {
-    (Stack::<F, C, R>::WITH)(handler, call)
+    (Stack::<ObjectBlock, F, C, R>::WITH)(handler, call)
+}
+
+/// Builds a stack block of type `bool (^)(const char *, xpc_object_t)` that calls `handler` and
+/// returns its result, as [`with_stack_block`] does. `xpc_dictionary_apply` takes this type, and
+/// false stops it.
+///
+/// # Safety
+///
+/// `call` must hand the block only to code that calls it on this thread, one call at a time, while
+/// everything `handler` borrows is alive. The block must not be called after this function returns,
+/// and a copy must be released on this thread while those borrows are alive, because the release
+/// drops `handler`. `xpc_dictionary_apply` calls the block only before it returns, and never
+/// copies it.
+#[inline]
+pub(crate) unsafe fn with_stack_applier_block<F, C, R>(handler: F, call: C) -> R
+where
+    F: FnMut(&CStr, &Object) -> bool,
+    C: FnOnce(*mut c_void) -> R,
+{
+    let handler = UnsafeCell::new(handler);
+    // SAFETY: The caller guarantees that no two calls overlap
+    let call_handler = move |key: &CStr, value: &Object| unsafe { (*handler.get())(key, value) };
+    (Stack::<ApplierBlock, _, C, R>::WITH)(call_handler, call)
+}
+
+/// A block type, which decides how libxpc calls a handler of type `F`.
+trait Signature<F>: Sized {
+    /// The type of the block's invoke function.
+    type Invoke: Copy;
+    /// The block type as clang encodes it for C.
+    const ENCODING: &'static CStr;
+    const INVOKE: Self::Invoke;
+}
+
+/// `void (^)(xpc_object_t)`, the type of event and reply handlers.
+enum ObjectBlock {}
+
+/// `bool (^)(const char *, xpc_object_t)`, the type of `xpc_dictionary_applier_t`.
+enum ApplierBlock {}
+
+impl<F: Fn(&Object)> Signature<F> for ObjectBlock {
+    type Invoke = unsafe extern "C" fn(*const Block<Self, F>, xpc_object_t);
+    const ENCODING: &'static CStr = c"v16@?0^v8";
+    const INVOKE: Self::Invoke = invoke::<F>;
+}
+
+impl<F: Fn(&CStr, &Object) -> bool> Signature<F> for ApplierBlock {
+    type Invoke = unsafe extern "C" fn(*const Block<Self, F>, *const c_char, xpc_object_t) -> bool;
+    const ENCODING: &'static CStr = c"B24@?0r*8^v16";
+    const INVOKE: Self::Invoke = invoke_applier::<F>;
 }
 
 /// Boxes the handler when its alignment exceeds `MALLOC_ALIGN`, and decides this at compile time.
 /// Coverage scores each instantiation separately, so a runtime branch would leave one arm unrun in
 /// every instantiation.
-struct Stack<F, C, R>(PhantomData<(F, C, R)>);
+struct Stack<S, F, C, R>(PhantomData<(S, F, C, R)>);
 
-impl<F, C, R> Stack<F, C, R>
+impl<S, F, C, R> Stack<S, F, C, R>
 where
-    F: Fn(&Object),
+    S: Signature<F> + Signature<Box<F>>,
     C: FnOnce(*mut c_void) -> R,
 {
     const WITH: fn(F, C) -> R = if mem::align_of::<F>() > MALLOC_ALIGN {
         Self::boxed
     } else {
-        with_block::<F, C, R>
+        with_block::<S, F, C, R>
     };
 
     fn boxed(handler: F, call: C) -> R {
-        with_block(Box::new(handler), call)
+        with_block::<S, Box<F>, C, R>(Box::new(handler), call)
     }
 }
 
 #[repr(C)]
-struct Block<F> {
+struct Block<S: Signature<F>, F> {
     isa: *const c_void,
     flags: c_int,
     reserved: c_int,
-    invoke: unsafe extern "C" fn(*const Block<F>, xpc_object_t),
+    invoke: S::Invoke,
     descriptor: *const c_void,
     /// Records that `_Block_copy` has moved `handler` out of this stack block.
     moved: Cell<bool>,
     handler: ManuallyDrop<F>,
+    signature: PhantomData<S>,
 }
 
 #[repr(C)]
@@ -83,19 +132,19 @@ struct DropDescriptor {
     signature: *const c_char,
 }
 
-impl<F: Fn(&Object)> Block<F> {
+impl<S: Signature<F>, F> Block<S, F> {
     const DESCRIPTOR: &'static Descriptor = &Descriptor {
         reserved: 0,
         size: mem::size_of::<Self>() as c_ulong,
-        signature: SIGNATURE.as_ptr(),
+        signature: S::ENCODING.as_ptr(),
     };
 
     const DROP_DESCRIPTOR: &'static DropDescriptor = &DropDescriptor {
         reserved: 0,
         size: mem::size_of::<Self>() as c_ulong,
-        copy: copy::<F>,
-        dispose: dispose::<F>,
-        signature: SIGNATURE.as_ptr(),
+        copy: copy::<S, F>,
+        dispose: dispose::<S, F>,
+        signature: S::ENCODING.as_ptr(),
     };
 
     /// The block's flags and descriptor. A handler without drop glue needs no copy or dispose
@@ -111,20 +160,21 @@ impl<F: Fn(&Object)> Block<F> {
     };
 }
 
-fn with_block<F, C, R>(handler: F, call: C) -> R
+fn with_block<S, F, C, R>(handler: F, call: C) -> R
 where
-    F: Fn(&Object),
+    S: Signature<F>,
     C: FnOnce(*mut c_void) -> R,
 {
-    let (flags, descriptor) = Block::<F>::HEADER;
-    let mut block = Block {
+    let (flags, descriptor) = Block::<S, F>::HEADER;
+    let mut block = Block::<S, F> {
         isa: (&raw const _NSConcreteStackBlock).cast(),
         flags,
         reserved: 0,
-        invoke: invoke::<F>,
+        invoke: S::INVOKE,
         descriptor,
         moved: Cell::new(false),
         handler: ManuallyDrop::new(handler),
+        signature: PhantomData,
     };
 
     let result = call(ptr::from_mut(&mut block).cast());
@@ -137,27 +187,44 @@ where
     result
 }
 
-unsafe extern "C" fn invoke<F: Fn(&Object)>(block: *const Block<F>, event: xpc_object_t) {
+unsafe extern "C" fn invoke<F: Fn(&Object)>(
+    block: *const Block<ObjectBlock, F>,
+    event: xpc_object_t,
+) {
     // SAFETY: libxpc calls a live copy of the block
     let handler = unsafe { &*(*block).handler };
     // SAFETY: libxpc keeps the event alive for the call
     abort_on_panic(|| handler(unsafe { Object::from_ptr(event) }));
 }
 
+unsafe extern "C" fn invoke_applier<F: Fn(&CStr, &Object) -> bool>(
+    block: *const Block<ApplierBlock, F>,
+    key: *const c_char,
+    value: xpc_object_t,
+) -> bool {
+    // SAFETY: libxpc calls a live copy of the block
+    let handler = unsafe { &*(*block).handler };
+    // SAFETY: libxpc passes a C string and a value that stay alive for the call
+    let (key, value) = unsafe { (CStr::from_ptr(key), Object::from_ptr(value)) };
+    let mut more = false;
+    abort_on_panic(|| more = handler(key, value));
+    more
+}
+
 /// Marks the stack block as moved, and aborts on a second copy, which would give the handler two
 /// owners. `_Block_copy` has already moved the bytes, so the handler belongs to the copy.
-unsafe extern "C" fn copy<F>(_dst: *mut c_void, src: *const c_void) {
+unsafe extern "C" fn copy<S: Signature<F>, F>(_dst: *mut c_void, src: *const c_void) {
     // SAFETY: `src` is the stack block being copied, which outlives the copy
-    let moved = unsafe { &(*src.cast::<Block<F>>()).moved };
+    let moved = unsafe { &(*src.cast::<Block<S, F>>()).moved };
 
     if moved.replace(true) {
         abort();
     }
 }
 
-unsafe extern "C" fn dispose<F>(block: *mut c_void) {
+unsafe extern "C" fn dispose<S: Signature<F>, F>(block: *mut c_void) {
     // SAFETY: libclosure disposes a heap copy once, after its last use
-    let handler = unsafe { &mut (*block.cast::<Block<F>>()).handler };
+    let handler = unsafe { &mut (*block.cast::<Block<S, F>>()).handler };
     // SAFETY: The copy owns the handler, and nothing uses it after this
     abort_on_panic(|| unsafe { ManuallyDrop::drop(handler) });
 }

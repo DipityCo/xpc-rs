@@ -314,6 +314,42 @@ fn concurrent_sends_of_one_received_message_all_arrive() {
 }
 
 #[test]
+fn debug_of_a_received_message_races_its_reply_safely() {
+    let listener = anonymous_listener().activate(|_, event| {
+        if let Event::Peer(peer) = event {
+            let _ = peer.activate(|_, event| {
+                if let Event::Message(message) = event {
+                    let message = message.to_owned();
+                    let barrier = SpinBarrier::new(2);
+                    thread::scope(|scope| {
+                        scope.spawn(|| {
+                            barrier.wait();
+                            assert!(format!("{message:?}").contains("transaction"));
+                        });
+                        scope.spawn(|| {
+                            barrier.wait();
+                            if let Some(reply) = message.create_reply() {
+                                reply.insert_bool(c"replied", true).send();
+                            }
+                        });
+                    });
+                }
+            });
+        }
+    });
+    let client = connect_to(&listener).activate(|_, _| {});
+
+    for n in 0..RACE_ROUNDS {
+        let reply = client
+            .send_message_with_reply_sync(Dictionary::builder().insert_int64(c"n", n).build())
+            .unwrap();
+        assert_eq!(reply.get_bool(c"replied"), Some(true));
+    }
+    client.cancel();
+    listener.cancel();
+}
+
+#[test]
 fn a_reply_racing_a_send_answers_once() {
     let listener = anonymous_listener().activate(|_, event| {
         if let Event::Peer(peer) = event {

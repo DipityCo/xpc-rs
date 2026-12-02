@@ -1,12 +1,12 @@
 use std::{
-    ffi::c_void,
+    ffi::{CStr, c_char, c_void},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
 };
 
-use super::with_stack_block;
+use super::{with_stack_applier_block, with_stack_block};
 use crate::{
     message::Int64,
     object::Object,
@@ -16,6 +16,7 @@ use crate::{
 unsafe extern "C" {
     fn _Block_copy(block: *const c_void) -> *mut c_void;
     fn _Block_release(block: *const c_void);
+    fn _Block_signature(block: *const c_void) -> *const c_char;
 }
 
 struct CountDrops(Arc<AtomicUsize>);
@@ -131,4 +132,59 @@ fn over_aligned_handlers_are_boxed() {
         _Block_release(copy);
     }
     assert_eq!(seen.load(Ordering::SeqCst), 7);
+}
+
+#[test]
+fn blocks_carry_clang_encodings() {
+    let encoding = |block: *mut c_void| unsafe { CStr::from_ptr(_Block_signature(block)) };
+    assert_eq!(with_stack_block(|_: &Object| {}, encoding), c"v16@?0^v8");
+    assert_eq!(
+        unsafe { with_stack_applier_block(|_: &CStr, _: &Object| true, encoding) },
+        c"B24@?0r*8^v16"
+    );
+}
+
+#[test]
+fn a_copied_applier_passes_each_entry_and_continues() {
+    #[repr(C)]
+    struct Header {
+        isa: *const c_void,
+        flags: i32,
+        reserved: i32,
+        invoke: unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_void) -> bool,
+    }
+
+    #[repr(align(64))]
+    struct Aligned(u8);
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::new(AtomicUsize::new(0));
+    let guard = CountDrops(drops.clone());
+    let aligned = Aligned(7);
+    let counter = seen.clone();
+    let value = Int64::new(5);
+
+    let copy = unsafe {
+        with_stack_applier_block(
+            move |key: &CStr, value: &Object| {
+                let _ = &guard;
+                let aligned = &aligned;
+                assert_eq!(key, c"key");
+                let n = value.downcast_ref::<Int64>().unwrap().value();
+                counter.fetch_add(
+                    usize::from(aligned.0) * usize::try_from(n).unwrap(),
+                    Ordering::SeqCst,
+                );
+                true
+            },
+            |block| _Block_copy(block),
+        )
+    };
+    unsafe {
+        let header = copy.cast::<Header>();
+        assert!(((*header).invoke)(copy, c"key".as_ptr(), value.as_ptr()));
+        _Block_release(copy);
+    }
+    assert_eq!(seen.load(Ordering::SeqCst), 35);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
 }

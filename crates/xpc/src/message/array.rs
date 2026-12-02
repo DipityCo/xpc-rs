@@ -1,4 +1,4 @@
-use std::{ffi::CStr, ptr};
+use std::{ffi::CStr, iter::FusedIterator, ops::Range, ptr};
 
 use libxpc_sys::{
     XPC_ARRAY_APPEND, xpc_array_append_value, xpc_array_create, xpc_array_get_count,
@@ -38,7 +38,6 @@ xpc_object! {
 }
 
 /// A builder for an [`Array`].
-
 #[derive(Debug)]
 #[must_use = "a builder does nothing until it is built"]
 pub struct ArrayBuilder {
@@ -97,9 +96,18 @@ impl Array {
         if index >= self.len() {
             return None;
         }
-        // SAFETY: `index` is in range, and the array holds a retain on its value for as long as
-        // `self` is borrowed
-        Some(unsafe { Object::from_ptr(xpc_array_get_value(self.as_ptr(), index)) })
+        // SAFETY: `index` is in range
+        Some(unsafe { self.get_unchecked(index) })
+    }
+
+    /// # Safety
+    ///
+    /// `index` must be less than `self.len()`.
+    #[inline]
+    unsafe fn get_unchecked(&self, index: usize) -> &Object {
+        // SAFETY: The caller guarantees `index` is in range, and the array holds a retain on its
+        // value for as long as `self` is borrowed
+        unsafe { Object::from_ptr(xpc_array_get_value(self.as_ptr(), index)) }
     }
 
     typed_getters! {
@@ -214,6 +222,90 @@ impl Array {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// Returns an iterator over the values in order.
+    ///
+    /// ```
+    /// use xpc::message::{Array, MessageRef};
+    ///
+    /// let sizes = Array::builder().push_int64(800).push_int64(600).build();
+    /// let total: i64 = sizes
+    ///     .iter()
+    ///     .filter_map(|value| match value {
+    ///         MessageRef::Int64(n) => Some(n.value()),
+    ///         _ => None,
+    ///     })
+    ///     .sum();
+    /// assert_eq!(total, 1400);
+    /// ```
+    #[inline]
+    pub fn iter(&self) -> ArrayIter<'_> {
+        ArrayIter {
+            array: self,
+            indices: 0..self.len(),
+        }
+    }
+}
+
+/// An iterator over an array's values, from [`Array::iter`].
+///
+/// It reads the array's length once, when it is created.
+#[derive(Debug, Clone)]
+#[must_use = "iterators do nothing unless consumed"]
+pub struct ArrayIter<'a> {
+    array: &'a Array,
+    indices: Range<usize>,
+}
+
+impl<'a> Iterator for ArrayIter<'a> {
+    type Item = MessageRef<'a>;
+
+    #[inline]
+    fn next(&mut self) -> Option<MessageRef<'a>> {
+        let index = self.indices.next()?;
+        // SAFETY: `indices` stays below the length, and nothing changes the array while it is
+        // borrowed
+        Some(MessageRef::from(unsafe { self.array.get_unchecked(index) }))
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.indices.size_hint()
+    }
+}
+
+impl DoubleEndedIterator for ArrayIter<'_> {
+    #[inline]
+    fn next_back(&mut self) -> Option<Self::Item> {
+        let index = self.indices.next_back()?;
+        // SAFETY: `indices` stays below the length, and nothing changes the array while it is
+        // borrowed
+        Some(MessageRef::from(unsafe { self.array.get_unchecked(index) }))
+    }
+}
+
+impl ExactSizeIterator for ArrayIter<'_> {}
+
+impl FusedIterator for ArrayIter<'_> {}
+
+impl<'a> IntoIterator for &'a Array {
+    type Item = MessageRef<'a>;
+    type IntoIter = ArrayIter<'a>;
+
+    #[inline]
+    fn into_iter(self) -> ArrayIter<'a> {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Retained<Array> {
+    type Item = MessageRef<'a>;
+    type IntoIter = ArrayIter<'a>;
+
+    #[inline]
+    fn into_iter(self) -> ArrayIter<'a> {
+        self.iter()
+    }
 }
 
 macro_rules! typed_pushes {
@@ -245,12 +337,16 @@ impl ArrayBuilder {
     /// Panics in debug builds if `value` is a connection.
     #[doc(alias = "xpc_array_append_value")]
     #[inline]
-    pub fn push(self, value: impl Value) -> Self {
-        let obj = value.as_object();
-        debug_assert_not_connection(obj);
-        // SAFETY: `obj` is a live XPC object, and the array takes its own retain on it
-        unsafe { xpc_array_append_value(self.array.as_ptr(), obj.as_ptr()) };
+    pub fn push(mut self, value: impl Value) -> Self {
+        self.append(value.as_object());
         self
+    }
+
+    #[inline]
+    fn append(&mut self, value: &Object) {
+        debug_assert_not_connection(value);
+        // SAFETY: The array is live and unshared, and it takes its own retain on `value`
+        unsafe { xpc_array_append_value(self.array.as_ptr(), value.as_ptr()) };
     }
 
     typed_pushes! {
@@ -321,6 +417,42 @@ impl ArrayBuilder {
     #[inline]
     pub fn build(self) -> Retained<Array> {
         self.array
+    }
+}
+
+/// Appends each value.
+///
+/// # Panics
+///
+/// Panics in debug builds if a value is a connection.
+impl<V: Value> Extend<V> for ArrayBuilder {
+    #[inline]
+    fn extend<I: IntoIterator<Item = V>>(&mut self, iter: I) {
+        for value in iter {
+            self.append(value.as_object());
+        }
+    }
+}
+
+/// Builds an array from values in order.
+///
+/// ```
+/// use xpc::message::{ArrayBuilder, String};
+///
+/// let names = [c"a", c"b"].map(String::new);
+/// let array = names.iter().collect::<ArrayBuilder>().build();
+/// assert_eq!(array.get_string(1), Some(c"b"));
+/// ```
+///
+/// # Panics
+///
+/// Panics in debug builds if a value is a connection.
+impl<V: Value> FromIterator<V> for ArrayBuilder {
+    #[inline]
+    fn from_iter<I: IntoIterator<Item = V>>(iter: I) -> Self {
+        let mut builder = Array::builder();
+        builder.extend(iter);
+        builder
     }
 }
 

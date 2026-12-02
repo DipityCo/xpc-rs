@@ -1,5 +1,5 @@
 use super::{Array, ArrayBuilder};
-use crate::message::{Data, Dictionary, MessageRef, String};
+use crate::message::{Data, Dictionary, Int64, MessageRef, String};
 
 #[test]
 fn push_and_get() {
@@ -100,4 +100,59 @@ fn nested_values_and_file_descriptors_in_arrays() {
 fn connections_are_not_values() {
     let conn = crate::low_level::anonymous_listener().activate(|_, _| {});
     let _ = Array::builder().push(conn.as_object());
+}
+
+#[test]
+fn iteration_runs_both_ways() {
+    let array = Array::builder()
+        .push_int64(1)
+        .push_int64(2)
+        .push_int64(3)
+        .build();
+    let ints = |values: Vec<MessageRef<'_>>| -> Vec<i64> {
+        values
+            .into_iter()
+            .map(|value| match value {
+                MessageRef::Int64(n) => n.value(),
+                _ => unreachable!(),
+            })
+            .collect()
+    };
+    assert_eq!(ints(array.iter().collect()), [1, 2, 3]);
+    assert_eq!(ints(array.iter().rev().collect()), [3, 2, 1]);
+
+    let mut iter = array.iter();
+    assert_eq!(iter.len(), 3);
+    iter.next();
+    iter.next_back();
+    assert_eq!(iter.len(), 1);
+    assert_eq!(ints(iter.by_ref().collect()), [2]);
+    assert_eq!(iter.next(), None);
+    assert_eq!(iter.next_back(), None);
+
+    assert_eq!((&array).into_iter().count(), 3);
+    assert_eq!((&*array).into_iter().count(), 3);
+}
+
+#[test]
+fn builders_collect_and_extend() {
+    let array = [Int64::new(1), Int64::new(2)]
+        .into_iter()
+        .collect::<ArrayBuilder>()
+        .build();
+    let mut builder = ArrayBuilder::default();
+    builder.extend(&array);
+    builder.extend([String::new(c"s")]);
+    let copy = builder.build();
+    assert_eq!(copy.len(), 3);
+    assert_eq!(copy.get_int64(1), Some(2));
+    assert_eq!(copy.get_string(2), Some(c"s"));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "a connection can't travel in a message")]
+fn extend_rejects_connections() {
+    let conn = crate::low_level::anonymous_listener().activate(|_, _| {});
+    let _ = [conn.as_object()].into_iter().collect::<ArrayBuilder>();
 }

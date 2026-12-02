@@ -38,6 +38,29 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! # Equality
+//!
+//! Values compare by content, so two dictionaries with the same keys and values are equal. An
+//! [`Fd`] is the exception, because it compares by identity. Two `Fd`s made from the same file
+//! descriptor are unequal, and so are a dictionary or array that holds one and its copy. A
+//! [`Double`] holding NaN doesn't equal itself, and neither does a dictionary or array that holds
+//! one. So [`Double`], [`Dictionary`], [`Array`], [`Object`] and [`Message`] implement only
+//! [`PartialEq`], like `f64`. The other value types also implement [`Eq`] and [`Hash`], so they
+//! can key a [`HashMap`](std::collections::HashMap).
+//!
+//! ```
+//! use std::collections::HashSet;
+//!
+//! use xpc::message::{Dictionary, String};
+//!
+//! let a = Dictionary::builder().insert_int64(c"id", 7).build();
+//! let b = Dictionary::builder().insert_int64(c"id", 7).build();
+//! assert_eq!(a, b);
+//!
+//! let names: HashSet<_> = [String::new(c"a"), String::new(c"b"), String::new(c"a")].into();
+//! assert_eq!(names.len(), 2);
+//! ```
 
 mod array;
 mod data;
@@ -48,17 +71,19 @@ mod scalar;
 mod string;
 mod uuid;
 
-pub use array::{Array, ArrayBuilder};
+pub use array::{Array, ArrayBuilder, ArrayIter};
 pub use data::Data;
 pub use date::Date;
-pub use dictionary::{Dictionary, DictionaryBuilder, ReplyBuilder};
+pub use dictionary::{Dictionary, DictionaryBuilder, DictionaryIter, ReplyBuilder};
 pub use fd::Fd;
 pub use scalar::{Bool, Double, Int64, Null, Uint64};
 pub use string::String;
 pub use uuid::Uuid;
 
+use std::hash::{Hash, Hasher};
+
 use crate::{
-    object::{Object, Ty},
+    object::{self, Object, Ty},
     rc::{Retained, XpcObject},
 };
 
@@ -189,13 +214,12 @@ macro_rules! message_types {
             }
         }
 
-        /// Prints the inner value's `Debug` output, and prints `Other` with libxpc's type name,
-        /// such as `Other("endpoint")`.
+        /// Prints the inner value's `Debug` output.
         impl std::fmt::Debug for MessageRef<'_> {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 match *self {
                     $(Self::$ty(v) => std::fmt::Debug::fmt(v, f),)*
-                    Self::Other(v) => f.debug_tuple("Other").field(&v.type_name()).finish(),
+                    Self::Other(v) => std::fmt::Debug::fmt(v, f),
                 }
             }
         }
@@ -240,6 +264,40 @@ macro_rules! message_types {
 message_types!(
     Array, Bool, Data, Date, Dictionary, Double, Fd, Int64, Null, String, Uint64, Uuid
 );
+
+macro_rules! eq_hash {
+    ($($ty:ident),*) => {
+        $(
+            impl Eq for $ty {}
+
+            /// Hashes with `xpc_hash`, so equal values hash the same.
+            impl Hash for $ty {
+                #[inline]
+                fn hash<H: Hasher>(&self, state: &mut H) {
+                    object::hash(self.as_object(), state);
+                }
+            }
+        )*
+    };
+}
+
+eq_hash!(Bool, Data, Date, Fd, Int64, Null, String, Uint64, Uuid);
+
+/// Compares with `xpc_equal`, like the value types.
+impl PartialEq for Message {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        object::equal(self.as_object(), other.as_object())
+    }
+}
+
+/// Compares with `xpc_equal`, like the value types.
+impl PartialEq for MessageRef<'_> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        object::equal(self.as_object(), other.as_object())
+    }
+}
 
 impl From<Message> for Retained<Object> {
     #[inline]

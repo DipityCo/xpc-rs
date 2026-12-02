@@ -1,4 +1,6 @@
 use std::{
+    ffi::CString,
+    ops::ControlFlow,
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
@@ -7,7 +9,7 @@ use super::{Listener, PeerConnection, on_incoming, on_message};
 use crate::{
     error::ErrorKind,
     low_level::{Event, anonymous_listener},
-    message::{Data, Dictionary, MessageRef},
+    message::{Data, Dictionary, Int64, MessageRef},
     rc::Retained,
     tests::{SIGABRT, in_child, signal_from_child},
 };
@@ -137,8 +139,8 @@ fn debug_names_the_type() {
         rx.recv_timeout(TIMEOUT).unwrap(),
         "IncomingConnection { .. }"
     );
-    assert!(format!("{client:?}").starts_with("PeerConnection(Object(0x"));
-    assert!(format!("{listener:?}").starts_with("Listener(Object(0x"));
+    assert!(format!("{client:?}").starts_with("PeerConnection(<connection: 0x"));
+    assert!(format!("{listener:?}").starts_with("Listener(<connection: 0x"));
 }
 
 #[test]
@@ -268,6 +270,58 @@ fn an_accepted_connection_dropped_at_once_never_runs_its_handler() {
     let error = client.send_message_with_reply_sync(message()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ConnectionInterrupted);
     assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[test]
+fn a_received_message_can_be_walked() {
+    let (tx, rx) = mpsc::channel();
+    let listener = Listener::start(anonymous_listener(), move |peer| {
+        let Ok(peer) = peer else { return };
+        let tx = tx.clone();
+        peer.activate(move |_, message| {
+            let Ok(message) = message else { return };
+            let mut keys: Vec<CString> = message.iter().map(|(key, _)| key.into()).collect();
+            keys.sort();
+            let two = message.try_for_each(|key, value| match value {
+                MessageRef::Int64(n) if n.value() == 2 => ControlFlow::Break(CString::from(key)),
+                _ => ControlFlow::Continue(()),
+            });
+            let _ = tx.send((keys, two));
+        })
+        .detach();
+    });
+
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    let message = Dictionary::builder()
+        .insert_int64(c"a", 1)
+        .insert_int64(c"b", 2)
+        .insert_int64(c"c", 3)
+        .build();
+    client.send_message(message);
+    let (keys, two) = rx.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(keys, [c"a", c"b", c"c"].map(CString::from));
+    assert_eq!(two, ControlFlow::Break(c"b".into()));
+}
+
+#[test]
+fn a_reply_extends_from_an_iterator() {
+    let listener = Listener::start(anonymous_listener(), |peer| {
+        let Ok(peer) = peer else { return };
+        peer.activate(|_, message| {
+            let Some(mut reply) = message.ok().and_then(Dictionary::create_reply) else {
+                return;
+            };
+            reply.extend([(c"a", Int64::new(1)), (c"b", Int64::new(2))]);
+            reply.send();
+        })
+        .detach();
+    });
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    let reply = client.send_message_with_reply_sync(message()).unwrap();
+    assert_eq!(
+        (reply.get_int64(c"a"), reply.get_int64(c"b")),
+        (Some(1), Some(2))
+    );
 }
 
 #[test]
