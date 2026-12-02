@@ -221,10 +221,14 @@ fn a_panicking_dictionary_drops_the_reply_handler() {
 }
 
 const RACE_ROUNDS: i64 = 500;
-const RACE_THREADS: usize = 8;
+
+fn race_threads() -> usize {
+    thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 8))
+}
 
 /// Releases its threads together. A parking barrier wakes them one at a time, which leaves too
-/// little overlap for the races these tests catch.
+/// little overlap for the races these tests catch. Waiters yield after a short spin, so threads
+/// still on their way to the barrier get a CPU when there are fewer CPUs than threads.
 struct SpinBarrier {
     waiting: AtomicUsize,
     threads: usize,
@@ -240,8 +244,14 @@ impl SpinBarrier {
 
     fn wait(&self) {
         self.waiting.fetch_add(1, Ordering::AcqRel);
+        let mut spins = 0_u32;
         while self.waiting.load(Ordering::Acquire) < self.threads {
-            std::hint::spin_loop();
+            if spins < 1000 {
+                spins += 1;
+                std::hint::spin_loop();
+            } else {
+                thread::yield_now();
+            }
         }
     }
 }
@@ -253,9 +263,10 @@ fn concurrent_sends_of_one_received_message_all_arrive() {
             let _ = peer.activate(|conn, event| {
                 if let Event::Message(message) = event {
                     let (conn, message) = (conn.to_owned(), message.to_owned());
-                    let barrier = SpinBarrier::new(RACE_THREADS);
+                    let threads = race_threads();
+                    let barrier = SpinBarrier::new(threads);
                     thread::scope(|scope| {
-                        for _ in 0..RACE_THREADS {
+                        for _ in 0..threads {
                             scope.spawn(|| {
                                 barrier.wait();
                                 conn.send_message(&message);
@@ -275,7 +286,7 @@ fn concurrent_sends_of_one_received_message_all_arrive() {
 
     for n in 0..RACE_ROUNDS {
         client.send_message(Dictionary::builder().insert_int64(c"n", n).build());
-        for _ in 0..RACE_THREADS {
+        for _ in 0..race_threads() {
             assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), n);
         }
     }
