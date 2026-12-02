@@ -1,16 +1,17 @@
 use std::{ffi::CStr, ptr};
 
 use libxpc_sys::{
-    XPC_ARRAY_APPEND, xpc_array_append_value, xpc_array_create, xpc_array_get_bool,
-    xpc_array_get_count, xpc_array_get_data, xpc_array_get_date, xpc_array_get_double,
-    xpc_array_get_int64, xpc_array_get_string, xpc_array_get_uint64, xpc_array_get_uuid,
-    xpc_array_get_value, xpc_array_set_bool, xpc_array_set_data, xpc_array_set_date,
-    xpc_array_set_double, xpc_array_set_int64, xpc_array_set_string, xpc_array_set_uint64,
-    xpc_array_set_uuid,
+    XPC_ARRAY_APPEND, xpc_array_append_value, xpc_array_create, xpc_array_get_count,
+    xpc_array_get_string, xpc_array_get_uuid, xpc_array_get_value, xpc_array_set_bool,
+    xpc_array_set_data, xpc_array_set_date, xpc_array_set_double, xpc_array_set_int64,
+    xpc_array_set_string, xpc_array_set_uint64, xpc_array_set_uuid,
 };
 
 use crate::{
-    message::{Data, MessageRef, String, Value, debug_assert_not_connection},
+    message::{
+        Bool, Data, Date, Dictionary, Double, Fd, Int64, MessageRef, String, Uint64, Value,
+        debug_assert_not_connection,
+    },
     object::Object,
     rc::{Retained, xpc_object},
 };
@@ -45,22 +46,17 @@ pub struct ArrayBuilder {
 }
 
 macro_rules! typed_getters {
-    ($($name:ident -> $value:ty = $get:ident, or $default:expr, $c:literal;)*) => {
+    ($($name:ident -> $value:ty = $ty:ident::$read:ident, $c:literal;)*) => {
         $(
             #[doc = concat!(
-                "Returns the `", stringify!($value), "` at `index`, or `", stringify!($default),
-                "` if `index` is out of range or the value is another type.\n\n",
-                "This corresponds to [`", $c, "`](libxpc_sys::", $c, ")."
+                "Returns the `", stringify!($value), "` at `index`, or `None` if `index` is out of range or the value is another type.\n\n",
+                "[`", $c, "`](libxpc_sys::", $c, ") returns a default value in both cases."
             )]
             #[doc(alias = $c)]
             #[must_use]
             #[inline]
-            pub fn $name(&self, index: usize) -> $value {
-                if index >= self.len() {
-                    return $default;
-                }
-                // SAFETY: `index` is in range
-                unsafe { $get(self.as_ptr(), index) }
+            pub fn $name(&self, index: usize) -> Option<$value> {
+                self.get_object(index)?.downcast_ref::<$ty>().map($ty::$read)
             }
         )*
     };
@@ -107,25 +103,23 @@ impl Array {
     }
 
     typed_getters! {
-        get_bool -> bool = xpc_array_get_bool, or false, "xpc_array_get_bool";
-        get_int64 -> i64 = xpc_array_get_int64, or 0, "xpc_array_get_int64";
-        get_uint64 -> u64 = xpc_array_get_uint64, or 0, "xpc_array_get_uint64";
-        get_double -> f64 = xpc_array_get_double, or f64::NAN, "xpc_array_get_double";
+        get_bool -> bool = Bool::value, "xpc_array_get_bool";
+        get_int64 -> i64 = Int64::value, "xpc_array_get_int64";
+        get_uint64 -> u64 = Uint64::value, "xpc_array_get_uint64";
+        get_double -> f64 = Double::value, "xpc_array_get_double";
     }
 
-    /// Returns the date at `index` in nanoseconds since the Unix epoch, or 0 if `index` is out of
-    /// range or the value is another type.
+    /// Returns the date at `index` in nanoseconds since the Unix epoch, or `None` if `index` is out
+    /// of range or the value is another type.
     ///
-    /// This corresponds to [`xpc_array_get_date`](libxpc_sys::xpc_array_get_date).
+    /// [`xpc_array_get_date`](libxpc_sys::xpc_array_get_date) returns 0 in both cases.
     #[doc(alias = "xpc_array_get_date")]
     #[must_use]
     #[inline]
-    pub fn get_date(&self, index: usize) -> i64 {
-        if index >= self.len() {
-            return 0;
-        }
-        // SAFETY: `index` is in range
-        unsafe { xpc_array_get_date(self.as_ptr(), index) }
+    pub fn get_date(&self, index: usize) -> Option<i64> {
+        self.get_object(index)?
+            .downcast_ref::<Date>()
+            .map(Date::unix_nanos)
     }
 
     /// Returns the string at `index`, or `None` if `index` is out of range or the value is another
@@ -145,22 +139,18 @@ impl Array {
         (!ptr.is_null()).then(|| unsafe { String::ptr_to_c_str(ptr) })
     }
 
-    /// Returns the bytes at `index`, or an empty slice if `index` is out of range or the value is
-    /// another type.
+    /// Returns the bytes at `index`, or `None` if `index` is out of range or the value is another
+    /// type.
     ///
-    /// This corresponds to [`xpc_array_get_data`](libxpc_sys::xpc_array_get_data).
+    /// [`xpc_array_get_data`](libxpc_sys::xpc_array_get_data) returns null in both cases, and can
+    /// also return null for empty data.
     #[doc(alias = "xpc_array_get_data")]
     #[must_use]
     #[inline]
-    pub fn get_data(&self, index: usize) -> &[u8] {
-        if index >= self.len() {
-            return &[];
-        }
-        let mut len = 0;
-        // SAFETY: `index` is in range and `len` is writable
-        let ptr = unsafe { xpc_array_get_data(self.as_ptr(), index, &raw mut len) };
-        // SAFETY: The array owns `len` bytes at a non-null `ptr` while `self` is borrowed
-        unsafe { Data::ptr_to_slice(ptr.cast(), len) }
+    pub fn get_data(&self, index: usize) -> Option<&[u8]> {
+        self.get_object(index)?
+            .downcast_ref::<Data>()
+            .map(Data::as_slice)
     }
 
     /// Returns the UUID at `index`, or `None` if `index` is out of range or the value is another
@@ -178,6 +168,33 @@ impl Array {
         let ptr = unsafe { xpc_array_get_uuid(self.as_ptr(), index) };
         // SAFETY: A non-null result is 16 bytes the array owns while `self` is borrowed
         (!ptr.is_null()).then(|| unsafe { &*ptr.cast() })
+    }
+
+    /// Returns the dictionary at `index`, or `None` if `index` is out of range or the value is
+    /// another type.
+    #[doc(alias = "xpc_array_get_dictionary")]
+    #[must_use]
+    #[inline]
+    pub fn get_dictionary(&self, index: usize) -> Option<&Dictionary> {
+        self.get_object(index)?.downcast_ref()
+    }
+
+    /// Returns the array at `index`, or `None` if `index` is out of range or the value is another
+    /// type.
+    #[doc(alias = "xpc_array_get_array")]
+    #[must_use]
+    #[inline]
+    pub fn get_array(&self, index: usize) -> Option<&Array> {
+        self.get_object(index)?.downcast_ref()
+    }
+
+    /// Returns the file descriptor at `index`, or `None` if `index` is out of range or the value is
+    /// another type. [`Fd::dup`] gives the process its own copy.
+    #[doc(alias = "xpc_array_dup_fd")]
+    #[must_use]
+    #[inline]
+    pub fn get_fd(&self, index: usize) -> Option<&Fd> {
+        self.get_object(index)?.downcast_ref()
     }
 
     /// Returns the number of values.

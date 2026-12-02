@@ -33,24 +33,65 @@ fn typed_pushes_and_getters() {
         .build();
 
     assert_eq!(array.len(), 8);
-    assert!(array.get_bool(0));
-    assert_eq!(array.get_int64(1), -3);
-    assert_eq!(array.get_uint64(2), u64::MAX);
-    assert_eq!(array.get_double(3).to_bits(), 2.5_f64.to_bits());
-    assert_eq!(array.get_date(4), -5);
+    assert_eq!(array.get_bool(0), Some(true));
+    assert_eq!(array.get_int64(1), Some(-3));
+    assert_eq!(array.get_uint64(2), Some(u64::MAX));
+    assert_eq!(array.get_double(3), Some(2.5));
+    assert_eq!(array.get_date(4), Some(-5));
     assert_eq!(array.get_string(5), Some(c"s"));
-    assert_eq!(array.get_data(6), b"d");
+    assert_eq!(array.get_data(6), Some(&b"d"[..]));
     assert_eq!(array.get_uuid(7), Some(&[9; 16]));
 
-    assert!(!array.get_bool(1));
-    assert_eq!(array.get_int64(5), 0);
-    assert!(array.get_double(8).is_nan());
+    assert_eq!(array.get_bool(1), None);
+    assert_eq!(array.get_int64(5), None);
+    assert_eq!(array.get_double(8), None);
     assert_eq!(array.get_string(usize::MAX), None);
-    assert_eq!(array.get_date(8), 0);
-    assert_eq!(array.get_data(8), b"");
+    assert_eq!(array.get_date(8), None);
+    assert_eq!(array.get_data(8), None);
     assert!(ArrayBuilder::default().build().is_empty());
-    assert_eq!(array.get_data(0), b"");
+    assert_eq!(array.get_data(0), None);
     assert_eq!(array.get_uuid(8), None);
+}
+
+#[test]
+fn stored_defaults_in_arrays_differ_from_missing_values() {
+    let array = Array::builder()
+        .push_bool(false)
+        .push_int64(0)
+        .push_date(0)
+        .push_data(b"")
+        .push_double(f64::NAN)
+        .build();
+    assert_eq!(array.get_bool(0), Some(false));
+    assert_eq!(array.get_int64(1), Some(0));
+    assert_eq!(array.get_date(2), Some(0));
+    assert_eq!(array.get_data(3), Some(&b""[..]));
+    assert!(array.get_double(4).is_some_and(f64::is_nan));
+}
+
+#[test]
+fn nested_values_and_file_descriptors_in_arrays() {
+    use std::{fs::File, os::fd::AsFd};
+
+    use crate::message::{Dictionary, Fd};
+
+    let file = File::open("/dev/null").unwrap();
+    let array = Array::builder()
+        .push(Dictionary::builder().insert_int64(c"n", 1).build())
+        .push(Array::builder().push_int64(2).build())
+        .push(Fd::new(file.as_fd()).unwrap())
+        .build();
+
+    assert_eq!(array.get_dictionary(0).unwrap().get_int64(c"n"), Some(1));
+    assert_eq!(array.get_array(1).unwrap().get_int64(0), Some(2));
+    assert!(array.get_fd(2).unwrap().dup().is_ok());
+
+    assert!(array.get_dictionary(1).is_none());
+    assert!(array.get_array(3).is_none());
+    assert!(array.get_fd(0).is_none());
+    assert!(array.get_dictionary(3).is_none());
+    assert!(array.get_array(0).is_none());
+    assert!(array.get_fd(3).is_none());
 }
 
 #[cfg(debug_assertions)]

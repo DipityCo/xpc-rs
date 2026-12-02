@@ -72,13 +72,13 @@ fn a_received_message_can_be_sent_and_copied() {
 
     client.send_message(Dictionary::builder().insert_int64(c"n", 1).build());
     let received = rx.recv_timeout(TIMEOUT).unwrap();
-    assert_eq!(received.copy().get_int64(c"n"), 1);
+    assert_eq!(received.copy().get_int64(c"n"), Some(1));
 
     let (reply_tx, reply_rx) = mpsc::channel();
     client.send_message_with_reply(&received, move |reply| {
         let _ = reply_tx.send(reply.ok().map(|reply| reply.get_bool(c"replied")));
     });
-    assert_eq!(reply_rx.recv_timeout(TIMEOUT).unwrap(), Some(true));
+    assert_eq!(reply_rx.recv_timeout(TIMEOUT).unwrap(), Some(Some(true)));
     client.cancel();
     listener.cancel();
 }
@@ -116,7 +116,7 @@ fn events_follow_libxpcs_lifecycle() {
     });
 
     client.send_message(Dictionary::builder().insert_int64(c"n", 7).build());
-    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), Ok(7));
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), Ok(Some(7)));
 
     // Dropping the last `Retained` leaves the connection open, so only `cancel` ends it
     drop(client.clone());
@@ -306,7 +306,7 @@ fn concurrent_sends_of_one_received_message_all_arrive() {
     for n in 0..RACE_ROUNDS {
         client.send_message(Dictionary::builder().insert_int64(c"n", n).build());
         for _ in 0..race_threads() {
-            assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), n);
+            assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), Some(n));
         }
     }
     client.cancel();
@@ -356,8 +356,8 @@ fn a_reply_racing_a_send_answers_once() {
         // Whichever call takes the reply port first answers the request. The forward then arrives
         // as the reply, or as a message after the built reply.
         match reply_rx.recv_timeout(TIMEOUT).unwrap() {
-            (true, _) => assert_eq!(forwards.recv_timeout(TIMEOUT).unwrap(), n),
-            (false, forwarded) => assert_eq!(forwarded, n),
+            (Some(true), _) => assert_eq!(forwards.recv_timeout(TIMEOUT).unwrap(), Some(n)),
+            (_, forwarded) => assert_eq!(forwarded, Some(n)),
         }
     }
     thread::sleep(Duration::from_millis(100));

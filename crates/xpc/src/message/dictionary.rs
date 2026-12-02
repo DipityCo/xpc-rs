@@ -2,9 +2,7 @@ use std::{cell::UnsafeCell, ffi::CStr, marker::PhantomData, ptr};
 
 use libxpc_sys::{
     xpc_connection_send_message, xpc_copy, xpc_dictionary_create, xpc_dictionary_create_reply,
-    xpc_dictionary_get_bool, xpc_dictionary_get_count, xpc_dictionary_get_data,
-    xpc_dictionary_get_date, xpc_dictionary_get_double, xpc_dictionary_get_int64,
-    xpc_dictionary_get_remote_connection, xpc_dictionary_get_string, xpc_dictionary_get_uint64,
+    xpc_dictionary_get_count, xpc_dictionary_get_remote_connection, xpc_dictionary_get_string,
     xpc_dictionary_get_uuid, xpc_dictionary_get_value, xpc_dictionary_set_bool,
     xpc_dictionary_set_data, xpc_dictionary_set_date, xpc_dictionary_set_double,
     xpc_dictionary_set_int64, xpc_dictionary_set_string, xpc_dictionary_set_uint64,
@@ -12,7 +10,10 @@ use libxpc_sys::{
 };
 
 use crate::{
-    message::{Data, MessageRef, String, Value, debug_assert_not_connection},
+    message::{
+        Array, Bool, Data, Date, Double, Fd, Int64, MessageRef, String, Uint64, Value,
+        debug_assert_not_connection,
+    },
     object::Object,
     rc::{Retained, xpc_object},
 };
@@ -83,19 +84,17 @@ pub struct ReplyBuilder {
 }
 
 macro_rules! typed_getters {
-    ($($name:ident -> $value:ty = $get:ident, or $default:literal, $c:literal;)*) => {
+    ($($name:ident -> $value:ty = $ty:ident::$read:ident, $c:literal;)*) => {
         $(
             #[doc = concat!(
-                "Returns the `", stringify!($value), "` for `key`, or ", $default,
-                " if the key is missing or holds another type.\n\n",
-                "This corresponds to [`", $c, "`](libxpc_sys::", $c, ")."
+                "Returns the `", stringify!($value), "` for `key`, or `None` if the key is missing or holds another type.\n\n",
+                "[`", $c, "`](libxpc_sys::", $c, ") returns a default value in both cases."
             )]
             #[doc(alias = $c)]
             #[must_use]
             #[inline]
-            pub fn $name(&self, key: &CStr) -> $value {
-                // SAFETY: `self` is a live dictionary and `key` is a C string
-                unsafe { $get(self.as_ptr(), key.as_ptr()) }
+            pub fn $name(&self, key: &CStr) -> Option<$value> {
+                self.get_object(key)?.downcast_ref::<$ty>().map($ty::$read)
             }
         )*
     };
@@ -150,22 +149,23 @@ impl Dictionary {
     }
 
     typed_getters! {
-        get_bool -> bool = xpc_dictionary_get_bool, or "`false`", "xpc_dictionary_get_bool";
-        get_int64 -> i64 = xpc_dictionary_get_int64, or "0", "xpc_dictionary_get_int64";
-        get_uint64 -> u64 = xpc_dictionary_get_uint64, or "0", "xpc_dictionary_get_uint64";
-        get_double -> f64 = xpc_dictionary_get_double, or "NaN", "xpc_dictionary_get_double";
+        get_bool -> bool = Bool::value, "xpc_dictionary_get_bool";
+        get_int64 -> i64 = Int64::value, "xpc_dictionary_get_int64";
+        get_uint64 -> u64 = Uint64::value, "xpc_dictionary_get_uint64";
+        get_double -> f64 = Double::value, "xpc_dictionary_get_double";
     }
 
-    /// Returns the date for `key` in nanoseconds since the Unix epoch, or 0 if the key is missing
-    /// or holds another type.
+    /// Returns the date for `key` in nanoseconds since the Unix epoch, or `None` if the key is
+    /// missing or holds another type.
     ///
-    /// This corresponds to [`xpc_dictionary_get_date`](libxpc_sys::xpc_dictionary_get_date).
+    /// [`xpc_dictionary_get_date`](libxpc_sys::xpc_dictionary_get_date) returns 0 in both cases.
     #[doc(alias = "xpc_dictionary_get_date")]
     #[must_use]
     #[inline]
-    pub fn get_date(&self, key: &CStr) -> i64 {
-        // SAFETY: `self` is a live dictionary and `key` is a C string
-        unsafe { xpc_dictionary_get_date(self.as_ptr(), key.as_ptr()) }
+    pub fn get_date(&self, key: &CStr) -> Option<i64> {
+        self.get_object(key)?
+            .downcast_ref::<Date>()
+            .map(Date::unix_nanos)
     }
 
     /// Returns the string for `key`, or `None` if the key is missing or holds another type.
@@ -181,18 +181,17 @@ impl Dictionary {
         (!ptr.is_null()).then(|| unsafe { String::ptr_to_c_str(ptr) })
     }
 
-    /// Returns the bytes for `key`, or an empty slice if the key is missing or holds another type.
+    /// Returns the bytes for `key`, or `None` if the key is missing or holds another type.
     ///
-    /// This corresponds to [`xpc_dictionary_get_data`](libxpc_sys::xpc_dictionary_get_data).
+    /// [`xpc_dictionary_get_data`](libxpc_sys::xpc_dictionary_get_data) returns null in both cases,
+    /// and can also return null for empty data.
     #[doc(alias = "xpc_dictionary_get_data")]
     #[must_use]
     #[inline]
-    pub fn get_data(&self, key: &CStr) -> &[u8] {
-        let mut len = 0;
-        // SAFETY: `self` is a live dictionary, `key` is a C string, and `len` is writable
-        let ptr = unsafe { xpc_dictionary_get_data(self.as_ptr(), key.as_ptr(), &raw mut len) };
-        // SAFETY: The dictionary owns `len` bytes at a non-null `ptr` while `self` is borrowed
-        unsafe { Data::ptr_to_slice(ptr.cast(), len) }
+    pub fn get_data(&self, key: &CStr) -> Option<&[u8]> {
+        self.get_object(key)?
+            .downcast_ref::<Data>()
+            .map(Data::as_slice)
     }
 
     /// Returns the UUID for `key`, or `None` if the key is missing or holds another type.
@@ -206,6 +205,31 @@ impl Dictionary {
         let ptr = unsafe { xpc_dictionary_get_uuid(self.as_ptr(), key.as_ptr()) };
         // SAFETY: A non-null result is 16 bytes the dictionary owns while `self` is borrowed
         (!ptr.is_null()).then(|| unsafe { &*ptr.cast() })
+    }
+
+    /// Returns the dictionary for `key`, or `None` if the key is missing or holds another type.
+    #[doc(alias = "xpc_dictionary_get_dictionary")]
+    #[must_use]
+    #[inline]
+    pub fn get_dictionary(&self, key: &CStr) -> Option<&Dictionary> {
+        self.get_object(key)?.downcast_ref()
+    }
+
+    /// Returns the array for `key`, or `None` if the key is missing or holds another type.
+    #[doc(alias = "xpc_dictionary_get_array")]
+    #[must_use]
+    #[inline]
+    pub fn get_array(&self, key: &CStr) -> Option<&Array> {
+        self.get_object(key)?.downcast_ref()
+    }
+
+    /// Returns the file descriptor for `key`, or `None` if the key is missing or holds another
+    /// type. [`Fd::dup`] gives the process its own copy.
+    #[doc(alias = "xpc_dictionary_dup_fd")]
+    #[must_use]
+    #[inline]
+    pub fn get_fd(&self, key: &CStr) -> Option<&Fd> {
+        self.get_object(key)?.downcast_ref()
     }
 
     /// Returns the number of keys.

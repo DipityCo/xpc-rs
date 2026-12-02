@@ -63,7 +63,7 @@ async fn value(
     let reply = connection.send_message_with_reply(request).await?;
     match reply.get_string(ERROR) {
         Some(error) => Err(error.to_string_lossy().into()),
-        None => Ok(reply.get_int64(VALUE)),
+        None => Ok(reply.get_int64(VALUE).ok_or("the reply has no value")?),
     }
 }
 
@@ -75,14 +75,13 @@ async fn watch(connection: &mut PeerConnection) -> Result<(), Box<dyn Error>> {
         println!("watching {}", SERVICE.to_string_lossy());
         loop {
             match connection.next().await {
-                Some(Ok(update)) => println!(
-                    "{} = {}",
-                    update
-                        .get_string(NAME)
-                        .unwrap_or_default()
-                        .to_string_lossy(),
-                    update.get_int64(VALUE)
-                ),
+                Some(Ok(update)) => {
+                    if let (Some(name), Some(value)) =
+                        (update.get_string(NAME), update.get_int64(VALUE))
+                    {
+                        println!("{} = {value}", name.to_string_lossy());
+                    }
+                }
                 Some(Err(e)) if e.kind() == ErrorKind::ConnectionInterrupted => {
                     println!("the service went away, watching again");
                     break;
