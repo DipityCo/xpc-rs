@@ -83,7 +83,7 @@ async fn watch(connection: &mut PeerConnection) -> Result<(), Box<dyn Error>> {
                         .to_string_lossy(),
                     update.get_int64(VALUE)
                 ),
-                Some(Err(e)) if matches!(e.kind(), ErrorKind::ConnectionInterrupted) => {
+                Some(Err(e)) if e.kind() == ErrorKind::ConnectionInterrupted => {
                     println!("the service went away, watching again");
                     break;
                 }

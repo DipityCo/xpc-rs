@@ -482,3 +482,138 @@ fn dropped_peer_is_rejected() {
     client.send_message(message());
     assert!(rx.recv_timeout(TIMEOUT).unwrap());
 }
+
+#[test]
+fn a_sender_kept_by_a_handler_sends_after_the_handler_returns() {
+    let (senders, kept) = mpsc::channel();
+    let (seen_tx, seen) = mpsc::channel();
+    let listener = Listener::start(anonymous_listener(), move |peer| {
+        if let Ok(peer) = peer {
+            let senders = senders.clone();
+            let seen_tx = seen_tx.clone();
+            peer.activate(move |conn, message| {
+                if message.is_ok() {
+                    let _ = senders.send(conn.sender());
+                    let _ = seen_tx.send(());
+                }
+            })
+            .detach();
+        }
+    });
+    let (tx, rx) = mpsc::channel();
+    let client = PeerConnection::start(listener.connect(), move |_, message| {
+        if let Ok(dict) = message {
+            let _ = tx.send(hello(dict));
+        }
+    });
+
+    client.send_message(message());
+    client.send_message(message());
+    let sender = kept.recv_timeout(TIMEOUT).unwrap();
+
+    // A connection runs one handler call at a time, so once the second call starts, the first,
+    // which took `sender`, has returned
+    seen.recv_timeout(TIMEOUT).unwrap();
+    seen.recv_timeout(TIMEOUT).unwrap();
+    sender.send_message(message()).unwrap();
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), Some(b"hi".to_vec()));
+
+    // Dropping every sender leaves the connection open
+    drop((sender, kept));
+    client.send_message(message());
+    seen.recv_timeout(TIMEOUT).unwrap();
+}
+
+#[test]
+fn a_sender_sends_requests_and_waits_for_replies() {
+    let listener = replying_listener();
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    let sender = client.sender();
+
+    let (tx, rx) = mpsc::channel();
+    sender.send_message_with_reply(message(), move |reply| {
+        let _ = tx.send(reply.ok().and_then(echoed_hello));
+    });
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), Some(b"hi".to_vec()));
+
+    let reply = sender.send_message_with_reply_sync(message()).unwrap();
+    assert_eq!(echoed_hello(&reply), Some(b"hi".to_vec()));
+}
+
+#[test]
+fn senders_are_equal_when_they_send_on_one_connection() {
+    use std::collections::HashSet;
+
+    let listener = replying_listener();
+    let first = PeerConnection::start(listener.connect(), |_, _| {});
+    let second = PeerConnection::start(listener.connect(), |_, _| {});
+
+    assert_eq!(first.sender(), first.sender());
+    assert_ne!(first.sender(), second.sender());
+    let senders: HashSet<_> = [first.sender(), first.sender(), second.sender()].into();
+    assert_eq!(senders.len(), 2);
+    assert!(format!("{:?}", first.sender()).starts_with("Sender("));
+}
+
+#[test]
+fn a_sender_fails_once_its_owner_closes_the_connection() {
+    let listener = replying_listener();
+
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    let sender = client.sender();
+    sender.send_message(message()).unwrap();
+    drop(client);
+    let error = sender.send_message(message()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
+
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    let sender = client.sender();
+    client.cancel();
+    let error = sender.send_message(message()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
+
+    // A detached connection stays open, so its senders keep working
+    let (tx, rx) = mpsc::channel();
+    let client = PeerConnection::start(listener.connect(), move |_, message| {
+        if let Ok(dict) = message {
+            let _ = tx.send(hello(dict));
+        }
+    });
+    let sender = client.sender();
+    client.detach();
+    sender.send_message(message()).unwrap();
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), Some(b"hi".to_vec()));
+}
+
+#[test]
+fn a_sender_fails_once_the_peer_leaves() {
+    let (senders, kept) = mpsc::channel();
+    let (left_tx, left) = mpsc::channel();
+    let listener = Listener::start(anonymous_listener(), move |peer| {
+        if let Ok(peer) = peer {
+            let senders = senders.clone();
+            let left_tx = left_tx.clone();
+            peer.activate(move |conn, message| match message {
+                Ok(_) => _ = senders.send(conn.sender()),
+                Err(e) if e.kind() == ErrorKind::ConnectionInvalid => {
+                    _ = left_tx.send(conn.sender());
+                }
+                Err(_) => {}
+            })
+            .detach();
+        }
+    });
+
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    client.send_message(message());
+    let sender = kept.recv_timeout(TIMEOUT).unwrap();
+    sender.send_message(message()).unwrap();
+    let mut senders = std::collections::HashSet::from([sender.clone()]);
+    drop(client);
+
+    // A sender taken after the connection closes still finds the one stored while it was open
+    let after = left.recv_timeout(TIMEOUT).unwrap();
+    assert!(senders.remove(&after));
+    let error = sender.send_message(message()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
+}

@@ -82,3 +82,46 @@ fn stream_request_and_reply() {
     };
     assert_eq!(data.as_slice(), b"yes");
 }
+
+#[test]
+#[expect(
+    clippy::used_underscore_binding,
+    reason = "reads the private `_listener` field"
+)]
+fn a_stream_sender_sends_while_another_task_reads() {
+    use std::collections::HashSet;
+
+    let mut service = Listener::start(anonymous_listener());
+    let client = PeerConnection::start(service._listener.connect());
+    let sender = client.sender();
+    assert_eq!(sender, client.sender());
+    assert_eq!(HashSet::from([sender.clone(), client.sender()]).len(), 1);
+    assert!(format!("{sender:?}").starts_with("Sender"));
+    drop(client.sender());
+
+    sender
+        .send_message(
+            Dictionary::builder()
+                .insert(c"hello", Data::new(b"hi"))
+                .build(),
+        )
+        .unwrap();
+    let reply = sender.send_message_with_reply(Dictionary::builder().build());
+
+    let mut peer = block_on(service.next()).unwrap().unwrap();
+    let message = block_on(peer.next()).unwrap().unwrap();
+    assert!(matches!(message.get(c"hello"), Some(MessageRef::Data(_))));
+    let request = block_on(peer.next()).unwrap().unwrap();
+    request
+        .create_reply()
+        .unwrap()
+        .insert(c"answer", Data::new(b"yes"))
+        .send();
+    assert!(block_on(reply).unwrap().contains_key(c"answer"));
+
+    drop(client);
+    let error = sender
+        .send_message(Dictionary::builder().build())
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
+}

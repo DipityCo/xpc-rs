@@ -8,7 +8,11 @@ use std::{
     cell::UnsafeCell,
     ffi::{CStr, c_void},
     mem::ManuallyDrop,
-    ptr,
+    ptr::{self, NonNull},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use libxpc_sys::{
@@ -401,6 +405,55 @@ fn reply_event(event: &Object) -> Option<Result<&Dictionary, Error>> {
         Some(Err(unsafe { Error::from_global(event) }))
     } else {
         None
+    }
+}
+
+/// Whether a connection is closed, shared by its `PeerConnection` and every `Sender`.
+///
+/// It holds an `Arc` as a raw pointer because clippy's `mutable_key_type` sees through `Arc` to
+/// the atomic and flags every `HashSet<Sender>`, though a sender's hash and equality never read
+/// this flag.
+pub(crate) struct ClosedFlag(NonNull<AtomicBool>);
+
+// SAFETY: The flag is an `Arc<AtomicBool>`, which is `Send` and `Sync`
+unsafe impl Send for ClosedFlag {}
+// SAFETY: As above
+unsafe impl Sync for ClosedFlag {}
+
+impl ClosedFlag {
+    pub(crate) fn new() -> Self {
+        let flag = Arc::into_raw(Arc::new(AtomicBool::new(false)));
+        // SAFETY: `Arc::into_raw` never returns null
+        Self(unsafe { NonNull::new_unchecked(flag.cast_mut()) })
+    }
+
+    #[inline]
+    pub(crate) fn is_set(&self) -> bool {
+        // SAFETY: `self` holds one strong count, so the `AtomicBool` is live
+        unsafe { self.0.as_ref() }.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub(crate) fn set(&self) {
+        // SAFETY: As in `is_set`
+        unsafe { self.0.as_ref() }.store(true, Ordering::Release);
+    }
+}
+
+impl Clone for ClosedFlag {
+    #[inline]
+    fn clone(&self) -> Self {
+        // SAFETY: The pointer came from `Arc::into_raw`, and `self` holds a strong count
+        unsafe { Arc::increment_strong_count(self.0.as_ptr()) };
+        Self(self.0)
+    }
+}
+
+impl Drop for ClosedFlag {
+    #[inline]
+    fn drop(&mut self) {
+        // SAFETY: The pointer came from `Arc::into_raw`, and `self` gives up its strong count
+        unsafe { Arc::decrement_strong_count(self.0.as_ptr()) };
     }
 }
 

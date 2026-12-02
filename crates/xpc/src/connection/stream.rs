@@ -63,6 +63,34 @@ pub struct PeerConnection {
     messages: UnboundedReceiver<Item>,
 }
 
+/// A handle that sends on a connection without owning it.
+///
+/// A task that reads a [`PeerConnection`] can hand senders to other tasks, which send while it
+/// reads. As with [`connection::Sender`], sends fail once the `PeerConnection` is dropped or the
+/// connection becomes invalid, and two senders are equal when they send on the same connection.
+///
+/// ```no_run
+/// # async fn run() {
+/// use futures::StreamExt;
+/// use xpc::{connection::stream::PeerConnection, message::Dictionary};
+///
+/// let mut connection = PeerConnection::connect(c"com.example.counter");
+/// let sender = connection.sender();
+/// let reader = async move {
+///     while let Some(message) = connection.next().await {
+///         println!("{message:?}");
+///     }
+/// };
+/// let request = Dictionary::builder().insert_string(c"op", c"watch").build();
+/// let _ = sender.send_message_with_reply(request).await;
+/// reader.await;
+/// # }
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Sender {
+    sender: connection::Sender,
+}
+
 /// A future for the reply to a message.
 ///
 /// It resolves to the reply, or to the error that kept it from arriving.
@@ -127,13 +155,19 @@ impl PeerConnection {
     where
         T: AsRef<Dictionary>,
     {
-        let (tx, reply) = oneshot::channel();
-        self.connection
-            .send_message_with_reply(dict, move |message| {
-                // Fails only once the `Reply` is gone, and then nobody wants the answer
-                let _ = tx.send(message.map(Dictionary::to_owned));
-            });
-        Reply { reply }
+        let (handler, reply) = reply();
+        self.connection.send_message_with_reply(dict, handler);
+        reply
+    }
+
+    /// Returns a [`Sender`] for this connection, which other tasks can send on while one task
+    /// reads the messages.
+    #[must_use]
+    #[inline]
+    pub fn sender(&self) -> Sender {
+        Sender {
+            sender: self.connection.sender(),
+        }
     }
 
     fn start(inactive: InactiveConnection) -> Self {
@@ -150,6 +184,35 @@ impl PeerConnection {
             connection: incoming.activate(handler),
             messages,
         }
+    }
+}
+
+impl Sender {
+    /// Sends `dict`, as [`PeerConnection::send_message`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid) without
+    /// sending once the connection is closed.
+    #[doc(alias = "xpc_connection_send_message")]
+    #[inline]
+    pub fn send_message<T>(&self, dict: T) -> Result<(), Error>
+    where
+        T: AsRef<Dictionary>,
+    {
+        self.sender.send_message(dict)
+    }
+
+    /// Sends `dict` and returns a future for its reply, as
+    /// [`PeerConnection::send_message_with_reply`] does.
+    #[doc(alias = "xpc_connection_send_message_with_reply")]
+    pub fn send_message_with_reply<T>(&self, dict: T) -> Reply
+    where
+        T: AsRef<Dictionary>,
+    {
+        let (handler, reply) = reply();
+        self.sender.send_message_with_reply(dict, handler);
+        reply
     }
 }
 
@@ -180,6 +243,18 @@ impl Listener {
             connections,
         }
     }
+}
+
+fn reply() -> (
+    impl FnOnce(Result<&Dictionary, Error>) + Send + 'static,
+    Reply,
+) {
+    let (tx, reply) = oneshot::channel();
+    let handler = move |message: Result<&Dictionary, Error>| {
+        // Fails only once the `Reply` is gone, and then nobody wants the answer
+        let _ = tx.send(message.map(Dictionary::to_owned));
+    };
+    (handler, Reply { reply })
 }
 
 fn forward() -> (

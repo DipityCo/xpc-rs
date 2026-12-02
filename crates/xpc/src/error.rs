@@ -48,9 +48,8 @@ impl Error {
         }
     }
 
-    /// Returns the error a [`Reply`](crate::connection::stream::Reply) resolves to when libxpc drops the reply
-    /// handler without calling it.
-    #[cfg(feature = "stream")]
+    /// Returns libxpc's connection-invalid error, for a send the crate refuses on a closed
+    /// connection, or a reply handler that libxpc drops without calling.
     #[inline]
     pub(crate) fn connection_invalid() -> Self {
         // SAFETY: `_xpc_error_connection_invalid` is one of libxpc's global error objects

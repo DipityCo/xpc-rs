@@ -6,67 +6,52 @@
 #![warn(clippy::pedantic)]
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::{CStr, CString},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-        mpsc::{self, RecvTimeoutError, Sender},
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, RecvTimeoutError},
     },
     time::Duration,
 };
 
 use counter::{BY, ERROR, NAME, OP, SERVICE, VALUE};
 use xpc::{
-    connection::{IncomingConnection, Listener, PeerConnection},
+    connection::{IncomingConnection, Listener, PeerConnection, Sender},
     error::ErrorKind,
     message::Dictionary,
 };
 
 const IDLE: Duration = Duration::from_secs(30);
 
-struct Client {
-    connection: PeerConnection,
-    watching: bool,
-}
-
 #[derive(Default)]
 struct State {
     counts: Mutex<HashMap<CString, i64>>,
-    clients: Mutex<HashMap<u64, Client>>,
-    next_id: AtomicU64,
+    watchers: Mutex<HashSet<Sender>>,
+    clients: AtomicUsize,
 }
 
 impl State {
-    fn accept(self: &Arc<Self>, incoming: IncomingConnection, activity: Sender<()>) {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+    fn accept(self: &Arc<Self>, incoming: IncomingConnection, activity: mpsc::Sender<()>) {
+        self.clients.fetch_add(1, Ordering::Relaxed);
         let state = Arc::clone(self);
-
-        // The handler can run as soon as the connection is active. Holding the lock until the
-        // connection is stored makes the handler wait for it.
-        let mut clients = self.clients.lock().unwrap();
-        let connection = incoming.activate(move |_, message| {
-            let _ = activity.send(());
-            match message {
-                Ok(request) => state.handle(id, request),
-                Err(e) if matches!(e.kind(), ErrorKind::ConnectionInvalid) => {
-                    println!("client {id} left");
-                    state.clients.lock().unwrap().remove(&id);
+        incoming
+            .activate(move |connection, message| {
+                let _ = activity.send(());
+                match message {
+                    Ok(request) => state.handle(connection, request),
+                    Err(e) if e.kind() == ErrorKind::ConnectionInvalid => {
+                        state.watchers.lock().unwrap().remove(&connection.sender());
+                        state.clients.fetch_sub(1, Ordering::Relaxed);
+                    }
+                    Err(e) => println!("{e}"),
                 }
-                Err(e) => println!("client {id}: {e}"),
-            }
-        });
-        clients.insert(
-            id,
-            Client {
-                connection,
-                watching: false,
-            },
-        );
-        println!("client {id} connected");
+            })
+            .detach();
     }
 
-    fn handle(&self, id: u64, request: &Dictionary) {
+    fn handle(&self, connection: &PeerConnection, request: &Dictionary) {
         // Every operation is a request. A one-way message has nothing to answer.
         let Some(reply) = request.create_reply() else {
             return;
@@ -90,9 +75,7 @@ impl State {
                 None => reply.insert_string(ERROR, c"no such counter").send(),
             },
             (Some(b"watch"), _) => {
-                if let Some(client) = self.clients.lock().unwrap().get_mut(&id) {
-                    client.watching = true;
-                }
+                self.watchers.lock().unwrap().insert(connection.sender());
                 reply.send();
             }
             _ => reply.insert_string(ERROR, c"unknown request").send(),
@@ -104,11 +87,11 @@ impl State {
             .insert_string(NAME, name)
             .insert_int64(VALUE, value)
             .build();
-        for client in self.clients.lock().unwrap().values() {
-            if client.watching {
-                client.connection.send_message(&update);
-            }
-        }
+        // A watcher whose client leaves mid-publish fails to send, which drops it from the set
+        self.watchers
+            .lock()
+            .unwrap()
+            .retain(|watcher| watcher.send_message(&update).is_ok());
     }
 }
 
@@ -120,7 +103,7 @@ fn main() {
         move |incoming| match incoming {
             Ok(incoming) => state.accept(incoming, activity.clone()),
             // Returning from `main` drops the listener, which cancels it
-            Err(e) if matches!(e.kind(), ErrorKind::ConnectionInvalid) => {}
+            Err(e) if e.kind() == ErrorKind::ConnectionInvalid => {}
             Err(e) => println!("listener: {e}"),
         }
     });
@@ -130,7 +113,7 @@ fn main() {
     // messages and no clients for `IDLE`. The counts live in memory and start over.
     loop {
         match events.recv_timeout(IDLE) {
-            Err(RecvTimeoutError::Timeout) if state.clients.lock().unwrap().is_empty() => break,
+            Err(RecvTimeoutError::Timeout) if state.clients.load(Ordering::Relaxed) == 0 => break,
             Ok(()) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
