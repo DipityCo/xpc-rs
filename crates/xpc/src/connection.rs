@@ -24,7 +24,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    ffi::CStr,
+    ffi::{CStr, CString},
     fmt,
     hash::{Hash, Hasher},
     io,
@@ -243,6 +243,91 @@ impl PeerConnection {
         self.conn.send_message_with_reply_sync(dict)
     }
 
+    /// Calls `barrier` on XPC's queue once every message sent before it has gone out.
+    ///
+    /// Sending returns before a message leaves the process, so a process that exits right after
+    /// sending can lose the message. A barrier tells it when the messages are gone. The barrier
+    /// runs on the connection's queue, so it also waits for a handler call that is running on
+    /// this connection to return.
+    ///
+    /// On a cancelled or invalid connection, libxpc discards unsent messages and calls `barrier`
+    /// anyway, so a call doesn't mean the messages went out.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::sync::mpsc;
+    ///
+    /// use xpc::{connection::PeerConnection, message::Dictionary};
+    ///
+    /// let connection = PeerConnection::connect(c"com.example.log", |_, _| {});
+    /// connection.send_message(Dictionary::builder().insert_string(c"event", c"exiting").build());
+    ///
+    /// let (sent, gone) = mpsc::channel();
+    /// connection.send_barrier(move || _ = sent.send(()));
+    /// gone.recv().unwrap();
+    /// // The message has left the process, so exiting now doesn't lose it
+    /// ```
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_send_barrier`](libxpc_sys::xpc_connection_send_barrier).
+    ///
+    /// # Aborts
+    ///
+    /// Aborts the process if `barrier` panics.
+    #[doc(alias = "xpc_connection_send_barrier")]
+    #[inline]
+    pub fn send_barrier<F>(&self, barrier: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.conn.send_barrier(barrier);
+    }
+
+    /// Returns the name of the Mach service the connection was created for, or `None` for a
+    /// connection that a listener received.
+    ///
+    /// It identifies the connection in logs, or in a handler that a process shares between
+    /// connections to several services.
+    ///
+    /// This corresponds to [`xpc_connection_get_name`](libxpc_sys::xpc_connection_get_name).
+    #[doc(alias = "xpc_connection_get_name")]
+    #[must_use]
+    #[inline]
+    pub fn name(&self) -> Option<&CStr> {
+        self.conn.name()
+    }
+
+    /// Returns a description of why the connection was invalidated, or `None` while it is valid.
+    ///
+    /// The [`ErrorKind::ConnectionInvalid`] error says only that the connection is gone. This says
+    /// why, such as a service name launchd doesn't know, a cancel, or a peer that failed a
+    /// code-signing check. It is meant for logs, and its wording can change between macOS
+    /// releases.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use xpc::{connection::PeerConnection, error::ErrorKind};
+    ///
+    /// let _connection = PeerConnection::connect(c"com.example.echo", |connection, message| {
+    ///     if let Err(e) = message
+    ///         && e.kind() == ErrorKind::ConnectionInvalid
+    ///     {
+    ///         eprintln!("connection closed: {:?}", connection.invalidation_reason());
+    ///     }
+    /// });
+    /// ```
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_copy_invalidation_reason`](libxpc_sys::xpc_connection_copy_invalidation_reason).
+    #[doc(alias = "xpc_connection_copy_invalidation_reason")]
+    #[must_use]
+    #[inline]
+    pub fn invalidation_reason(&self) -> Option<CString> {
+        self.conn.invalidation_reason()
+    }
+
     /// Cancels the connection. Its handler then receives a final
     /// [`ErrorKind::ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid).
     ///
@@ -445,6 +530,17 @@ impl Sender {
         T: AsRef<Dictionary>,
     {
         self.conn.send_message_with_reply_sync(dict)
+    }
+
+    /// Calls `barrier` once every message sent before it has gone out, as
+    /// [`PeerConnection::send_barrier`] does.
+    #[doc(alias = "xpc_connection_send_barrier")]
+    #[inline]
+    pub fn send_barrier<F>(&self, barrier: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.conn.send_barrier(barrier);
     }
 }
 

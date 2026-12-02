@@ -55,6 +55,17 @@ where
     (Stack::<ApplierBlock, _, C, R>::WITH)(call_handler, call)
 }
 
+/// Builds a stack block of type `void (^)(void)` that calls `handler`, as [`with_stack_block`]
+/// does.
+#[inline]
+pub(crate) fn with_stack_void_block<F, C, R>(handler: F, call: C) -> R
+where
+    F: Fn(),
+    C: FnOnce(*mut c_void) -> R,
+{
+    (Stack::<VoidBlock, F, C, R>::WITH)(handler, call)
+}
+
 /// A block type, which decides how libxpc calls a handler of type `F`.
 trait Signature<F>: Sized {
     /// The type of the block's invoke function.
@@ -70,6 +81,9 @@ enum ObjectBlock {}
 /// `bool (^)(const char *, xpc_object_t)`, the type of `xpc_dictionary_applier_t`.
 enum ApplierBlock {}
 
+/// `void (^)(void)`, the type of `dispatch_block_t`.
+enum VoidBlock {}
+
 impl<F: Fn(&Object)> Signature<F> for ObjectBlock {
     type Invoke = unsafe extern "C" fn(*const Block<Self, F>, xpc_object_t);
     const ENCODING: &'static CStr = c"v16@?0^v8";
@@ -80,6 +94,12 @@ impl<F: Fn(&CStr, &Object) -> bool> Signature<F> for ApplierBlock {
     type Invoke = unsafe extern "C" fn(*const Block<Self, F>, *const c_char, xpc_object_t) -> bool;
     const ENCODING: &'static CStr = c"B24@?0r*8^v16";
     const INVOKE: Self::Invoke = invoke_applier::<F>;
+}
+
+impl<F: Fn()> Signature<F> for VoidBlock {
+    type Invoke = unsafe extern "C" fn(*const Block<Self, F>);
+    const ENCODING: &'static CStr = c"v8@?0";
+    const INVOKE: Self::Invoke = invoke_void::<F>;
 }
 
 /// Boxes the handler when its alignment exceeds `MALLOC_ALIGN`, and decides this at compile time.
@@ -209,6 +229,12 @@ unsafe extern "C" fn invoke_applier<F: Fn(&CStr, &Object) -> bool>(
     let mut more = false;
     abort_on_panic(|| more = handler(key, value));
     more
+}
+
+unsafe extern "C" fn invoke_void<F: Fn()>(block: *const Block<VoidBlock, F>) {
+    // SAFETY: libxpc calls a live copy of the block
+    let handler = unsafe { &*(*block).handler };
+    abort_on_panic(handler);
 }
 
 /// Marks the stack block as moved, and aborts on a second copy, which would give the handler two

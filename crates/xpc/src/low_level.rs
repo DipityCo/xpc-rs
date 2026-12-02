@@ -6,7 +6,7 @@
 
 use std::{
     cell::UnsafeCell,
-    ffi::{CStr, c_void},
+    ffi::{CStr, CString, c_void},
     io,
     mem::ManuallyDrop,
     ops::Deref,
@@ -19,21 +19,27 @@ use std::{
 
 use libxpc_sys::{
     XPC_CONNECTION_MACH_SERVICE_LISTENER, XPC_CONNECTION_MACH_SERVICE_PRIVILEGED, au_asid_t, gid_t,
-    pid_t, uid_t, xpc_connection_activate, xpc_connection_cancel, xpc_connection_create,
+    pid_t, uid_t, xpc_connection_activate, xpc_connection_cancel,
+    xpc_connection_copy_invalidation_reason, xpc_connection_create,
     xpc_connection_create_from_endpoint, xpc_connection_create_mach_service,
     xpc_connection_get_asid, xpc_connection_get_egid, xpc_connection_get_euid,
-    xpc_connection_get_pid, xpc_connection_send_message, xpc_connection_send_message_with_reply,
+    xpc_connection_get_name, xpc_connection_get_pid, xpc_connection_send_barrier,
+    xpc_connection_send_message, xpc_connection_send_message_with_reply,
     xpc_connection_send_message_with_reply_sync, xpc_connection_set_event_handler,
     xpc_connection_set_peer_code_signing_requirement, xpc_connection_t, xpc_endpoint_create,
 };
 
 use crate::{
-    block::with_stack_block,
+    block::{with_stack_block, with_stack_void_block},
     error::Error,
     message::{Dictionary, Endpoint},
     object::{Object, Ty},
     rc::{Retained, xpc_object},
 };
+
+unsafe extern "C" {
+    fn free(ptr: *mut c_void);
+}
 
 xpc_object! {
     /// An XPC connection.
@@ -144,6 +150,65 @@ impl Connection {
         T: AsRef<Dictionary>,
     {
         self.send_with_reply_sync(dict.as_ref())
+    }
+
+    /// Calls `barrier` on XPC's queue once every message sent before it has gone out.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_send_barrier`](libxpc_sys::xpc_connection_send_barrier).
+    ///
+    /// # Aborts
+    ///
+    /// Aborts the process if `barrier` panics.
+    #[doc(alias = "xpc_connection_send_barrier")]
+    #[inline]
+    pub(crate) fn send_barrier<F>(&self, barrier: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let barrier = TakeOnce(UnsafeCell::new(Some(barrier)));
+        with_stack_void_block(
+            // SAFETY: libxpc calls a barrier block at most once
+            move || unsafe { barrier.run() },
+            |block| {
+                // SAFETY: `self` is a live connection, and libxpc copies the block
+                unsafe { xpc_connection_send_barrier(self.as_conn_ptr(), block) }
+            },
+        );
+    }
+
+    /// Returns the name of the service the connection was created for, or `None` for a
+    /// connection that a listener received or that has no name.
+    ///
+    /// This corresponds to [`xpc_connection_get_name`](libxpc_sys::xpc_connection_get_name).
+    #[doc(alias = "xpc_connection_get_name")]
+    #[inline]
+    pub(crate) fn name(&self) -> Option<&CStr> {
+        // SAFETY: `self` is a live connection
+        let name = unsafe { xpc_connection_get_name(self.as_conn_ptr()) };
+        // SAFETY: The connection owns its name and never changes it, and the borrow of `self`
+        // keeps the connection alive
+        NonNull::new(name.cast_mut()).map(|name| unsafe { CStr::from_ptr(name.as_ptr()) })
+    }
+
+    /// Returns why the connection was invalidated, or `None` while it is valid.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_copy_invalidation_reason`](libxpc_sys::xpc_connection_copy_invalidation_reason).
+    #[doc(alias = "xpc_connection_copy_invalidation_reason")]
+    #[inline]
+    pub(crate) fn invalidation_reason(&self) -> Option<CString> {
+        // SAFETY: `self` is a live connection
+        let reason = unsafe { xpc_connection_copy_invalidation_reason(self.as_conn_ptr()) };
+        NonNull::new(reason).map(|reason| {
+            // SAFETY: libxpc returns a C string from `malloc` that the caller owns, and it is
+            // freed only after the copy
+            unsafe {
+                let owned = CStr::from_ptr(reason.as_ptr()).to_owned();
+                free(reason.as_ptr().cast());
+                owned
+            }
+        })
     }
 
     /// Cancels the connection. Its handler then receives a final
@@ -578,6 +643,21 @@ impl<F: FnOnce(Result<&Dictionary, Error>)> TakeOnce<F> {
             if let Some(handler) = unsafe { (*self.0.get()).take() } {
                 handler(reply);
             }
+        }
+    }
+}
+
+impl<F: FnOnce()> TakeOnce<F> {
+    /// Calls the function, unless an earlier call already took it.
+    ///
+    /// # Safety
+    ///
+    /// No other call may run at the same time.
+    #[inline]
+    unsafe fn run(&self) {
+        // SAFETY: The caller guarantees this is the only access
+        if let Some(barrier) = unsafe { (*self.0.get()).take() } {
+            barrier();
         }
     }
 }
