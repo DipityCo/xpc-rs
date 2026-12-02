@@ -4,11 +4,18 @@ pub(crate) mod ty;
 
 pub(crate) use ty::Ty;
 
-use std::ffi::CStr;
+use std::{
+    ffi::{CStr, c_void},
+    fmt,
+    hash::Hasher,
+};
 
-use libxpc_sys::{xpc_object_t, xpc_type_get_name};
+use libxpc_sys::{xpc_copy_description, xpc_equal, xpc_hash, xpc_object_t, xpc_type_get_name};
 
-use crate::rc::{Retained, XpcObject, debug_assert_is, xpc_object};
+use crate::{
+    message::Dictionary,
+    rc::{Retained, XpcObject, debug_assert_is, xpc_object},
+};
 
 xpc_object! {
     /// An XPC object of any type.
@@ -90,6 +97,48 @@ impl Retained<Object> {
             Err(self)
         }
     }
+}
+
+/// Compares two objects with `xpc_equal`, which compares dictionaries and arrays by content.
+#[inline]
+pub(crate) fn equal(a: &Object, b: &Object) -> bool {
+    // SAFETY: Both are live XPC objects
+    unsafe { xpc_equal(a.as_ptr(), b.as_ptr()) }
+}
+
+/// Feeds `xpc_hash` of `obj` to `state`. Objects that `equal` matches hash the same.
+pub(crate) fn hash(obj: &Object, state: &mut impl Hasher) {
+    // SAFETY: `obj` is a live XPC object
+    state.write_usize(unsafe { xpc_hash(obj.as_ptr()) });
+}
+
+/// Writes libxpc's description of `obj`, which spans several lines for a dictionary or array. A
+/// received message's description includes its reply state, so describing one takes its lock.
+pub(crate) fn describe(obj: &Object, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let _lock = obj
+        .downcast_ref::<Dictionary>()
+        .filter(|dict| dict.is_received())
+        .map(Dictionary::lock);
+    // SAFETY: `obj` is a live XPC object
+    let description = non_null_or_abort(unsafe { xpc_copy_description(obj.as_ptr()) }.cast());
+    // SAFETY: The description is a C string that the caller owns
+    let result = f.write_str(&unsafe { CStr::from_ptr(description.cast()) }.to_string_lossy());
+    // SAFETY: The description came from `malloc`, and nothing reads it after this
+    unsafe { free(description) };
+    result
+}
+
+/// Aborts if `ptr` is null, for libxpc calls that return null only when memory runs out.
+#[inline]
+pub(crate) fn non_null_or_abort(ptr: *mut c_void) -> *mut c_void {
+    if ptr.is_null() {
+        crate::block::abort();
+    }
+    ptr
+}
+
+unsafe extern "C" {
+    fn free(ptr: *mut c_void);
 }
 
 #[cfg(test)]

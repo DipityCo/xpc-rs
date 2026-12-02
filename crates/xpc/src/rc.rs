@@ -1,6 +1,13 @@
 //! Reference counting for XPC objects.
 
-use std::{borrow::Borrow, fmt, mem::ManuallyDrop, ops::Deref, ptr::NonNull};
+use std::{
+    borrow::Borrow,
+    fmt,
+    hash::{Hash, Hasher},
+    mem::ManuallyDrop,
+    ops::Deref,
+    ptr::NonNull,
+};
 
 use libxpc_sys::{xpc_object_t, xpc_release, xpc_retain};
 
@@ -150,6 +157,20 @@ impl<T: XpcObject> Drop for Retained<T> {
     }
 }
 
+impl<T: XpcObject + PartialEq> PartialEq for Retained<T> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl<T: XpcObject + Eq> Eq for Retained<T> {}
+
+impl<T: XpcObject + Hash> Hash for Retained<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (**self).hash(state);
+    }
+}
+
 impl<T: XpcObject + fmt::Debug> fmt::Debug for Retained<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         (**self).fmt(f)
@@ -223,6 +244,14 @@ macro_rules! xpc_object {
             }
         }
 
+        /// Compares with `xpc_equal`, which compares dictionaries and arrays by their contents.
+        impl PartialEq for $name {
+            #[inline]
+            fn eq(&self, other: &Self) -> bool {
+                $crate::object::equal(self.as_object(), other.as_object())
+            }
+        }
+
         impl ToOwned for $name {
             type Owned = $crate::rc::Retained<$name>;
 
@@ -250,7 +279,7 @@ macro_rules! xpc_object {
     (@debug $name:ident) => {
         impl std::fmt::Debug for $name {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.debug_tuple(stringify!($name)).field(&self.as_ptr()).finish()
+                $crate::object::describe(self.as_object(), f)
             }
         }
     };

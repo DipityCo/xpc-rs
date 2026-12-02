@@ -1,7 +1,15 @@
-use super::{Dictionary, DictionaryBuilder, non_null_or_abort};
+use std::{
+    ffi::CString,
+    ops::ControlFlow,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
+
+use super::{Dictionary, DictionaryBuilder};
 use crate::{
     low_level::endpoint,
     message::{Data, Int64, MessageRef, String},
+    object::non_null_or_abort,
+    rc::Retained,
     tests::{SIGABRT, in_child, signal_from_child},
 };
 
@@ -143,4 +151,96 @@ fn only_a_reply_can_be_sent_as_one() {
 #[should_panic(expected = "only a received message takes a stripe lock")]
 fn unreceived_messages_take_no_lock() {
     let _lock = Dictionary::builder().build().lock();
+}
+
+#[test]
+fn iteration_visits_every_entry() {
+    let dict = Dictionary::builder()
+        .insert_int64(c"a", 1)
+        .insert_string(c"b", c"x")
+        .build();
+    let iter = dict.iter();
+    assert_eq!(iter.len(), 2);
+    let mut entries: Vec<_> = iter.map(|(key, value)| (key, value.to_message())).collect();
+    entries.sort_by_key(|(key, _)| *key);
+    assert_eq!(entries[0].0, c"a");
+    assert!(matches!(&entries[0].1, crate::message::Message::Int64(n) if n.value() == 1));
+    assert_eq!(entries[1].0, c"b");
+    assert!(matches!(&entries[1].1, crate::message::Message::String(s) if s.as_bytes() == b"x"));
+    assert_eq!((&dict).into_iter().count(), 2);
+    assert_eq!((&*dict).into_iter().count(), 2);
+    assert_eq!(Dictionary::builder().build().iter().next(), None);
+}
+
+fn numbers() -> Retained<Dictionary> {
+    (0..16)
+        .map(|n| (CString::new(format!("n{n}")).unwrap(), Int64::new(n)))
+        .collect::<DictionaryBuilder>()
+        .build()
+}
+
+#[test]
+fn try_for_each_visits_every_entry_until_a_break() {
+    let dict = numbers();
+    let mut sum = 0;
+    let all = dict.try_for_each(|key, value| {
+        // Reading the dictionary from inside the walk is fine
+        assert!(dict.get(key).is_some());
+        if let MessageRef::Int64(n) = value {
+            sum += n.value();
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    assert_eq!((all, sum), (ControlFlow::Continue(()), 120));
+
+    let mut calls = 0;
+    let first = dict.try_for_each(|key, _| {
+        calls += 1;
+        ControlFlow::Break(key)
+    });
+    assert!(matches!(first, ControlFlow::Break(key) if dict.get(key).is_some()));
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn a_panic_in_try_for_each_stops_the_walk_and_unwinds() {
+    let dict = numbers();
+    let mut calls = 0;
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        dict.try_for_each(|_, _| -> ControlFlow<()> {
+            calls += 1;
+            panic!("stop here")
+        })
+    }))
+    .unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"stop here"));
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn builders_collect_and_extend() {
+    let dict = Dictionary::builder()
+        .insert_int64(c"a", 1)
+        .insert(c"b", endpoint())
+        .build();
+    let copy = dict.iter().collect::<DictionaryBuilder>().build();
+    assert_eq!(copy.len(), 2);
+    assert_eq!(copy.get_int64(c"a"), Some(1));
+
+    let mut builder = DictionaryBuilder::default();
+    builder.extend([(c"a", Int64::new(1)), (c"a", Int64::new(2))]);
+    builder.extend([(c"s".to_owned(), String::new(c"t"))]);
+    let dict = builder.build();
+    assert_eq!(dict.get_int64(c"a"), Some(2));
+    assert_eq!(dict.get_string(c"s"), Some(c"t"));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "a connection can't travel in a message")]
+fn extend_rejects_connections() {
+    let conn = crate::low_level::anonymous_listener().activate(|_, _| {});
+    let _ = [(c"c", conn.as_object())]
+        .into_iter()
+        .collect::<DictionaryBuilder>();
 }

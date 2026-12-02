@@ -94,7 +94,10 @@ pub mod error;
 mod low_level;
 #[expect(unsafe_code, reason = "calls libxpc's value functions")]
 pub mod message;
-#[expect(unsafe_code, reason = "turns libxpc pointers into object references")]
+#[expect(
+    unsafe_code,
+    reason = "calls libxpc's functions for objects of any type"
+)]
 pub mod object;
 #[expect(unsafe_code, reason = "retains and releases libxpc objects")]
 pub mod rc;

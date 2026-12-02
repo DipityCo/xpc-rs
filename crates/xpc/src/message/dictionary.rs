@@ -1,20 +1,31 @@
-use std::{cell::UnsafeCell, ffi::CStr, marker::PhantomData, ptr};
+use std::{
+    any::Any,
+    cell::UnsafeCell,
+    convert::Infallible,
+    ffi::CStr,
+    iter::FusedIterator,
+    marker::PhantomData,
+    ops::ControlFlow,
+    panic::{self, AssertUnwindSafe},
+    ptr, thread, vec,
+};
 
 use libxpc_sys::{
-    xpc_connection_send_message, xpc_copy, xpc_dictionary_create, xpc_dictionary_create_reply,
-    xpc_dictionary_get_count, xpc_dictionary_get_remote_connection, xpc_dictionary_get_string,
-    xpc_dictionary_get_uuid, xpc_dictionary_get_value, xpc_dictionary_set_bool,
-    xpc_dictionary_set_data, xpc_dictionary_set_date, xpc_dictionary_set_double,
-    xpc_dictionary_set_int64, xpc_dictionary_set_string, xpc_dictionary_set_uint64,
-    xpc_dictionary_set_uuid, xpc_dictionary_set_value, xpc_object_t,
+    xpc_connection_send_message, xpc_copy, xpc_dictionary_apply, xpc_dictionary_create,
+    xpc_dictionary_create_reply, xpc_dictionary_get_count, xpc_dictionary_get_remote_connection,
+    xpc_dictionary_get_string, xpc_dictionary_get_uuid, xpc_dictionary_get_value,
+    xpc_dictionary_set_bool, xpc_dictionary_set_data, xpc_dictionary_set_date,
+    xpc_dictionary_set_double, xpc_dictionary_set_int64, xpc_dictionary_set_string,
+    xpc_dictionary_set_uint64, xpc_dictionary_set_uuid, xpc_dictionary_set_value,
 };
 
 use crate::{
+    block::with_stack_applier_block,
     message::{
         Array, Bool, Data, Date, Double, Fd, Int64, MessageRef, String, Uint64, Value,
         debug_assert_not_connection,
     },
-    object::Object,
+    object::{Object, non_null_or_abort},
     rc::{Retained, xpc_object},
 };
 
@@ -42,8 +53,9 @@ xpc_object! {
 
 /// Sending a received message, or creating its reply, ends the message's transaction and takes its
 /// reply port inside libxpc, so two threads doing either to one message at once crash libxpc or
-/// answer the request twice. Each of these calls takes the lock that the message's address picks.
-/// `xpc_copy` reads none of that state and takes no lock.
+/// answer the request twice. Each of these calls takes the lock that the message's address picks,
+/// and so does `Debug`, because libxpc's description prints that state. `xpc_copy` reads none of
+/// it and takes no lock.
 static RECEIVED_LOCKS: [UnfairLock; 64] = [const { UnfairLock(UnsafeCell::new(0)) }; 64];
 
 /// A builder for a [`Dictionary`].
@@ -250,6 +262,106 @@ impl Dictionary {
         self.len() == 0
     }
 
+    /// Returns an iterator over the keys and values, in no particular order.
+    ///
+    /// libxpc lists a dictionary's entries only through a callback, so the iterator collects them
+    /// all before it yields the first. [`try_for_each`](Self::try_for_each) visits them without
+    /// collecting, and can stop early.
+    ///
+    /// ```
+    /// use xpc::message::{Dictionary, MessageRef};
+    ///
+    /// let message = Dictionary::builder()
+    ///     .insert_int64(c"width", 800)
+    ///     .insert_int64(c"height", 600)
+    ///     .build();
+    ///
+    /// let mut area = 1;
+    /// for (_, value) in &message {
+    ///     if let MessageRef::Int64(n) = value {
+    ///         area *= n.value();
+    ///     }
+    /// }
+    /// assert_eq!(area, 480_000);
+    /// ```
+    ///
+    /// This corresponds to [`xpc_dictionary_apply`](libxpc_sys::xpc_dictionary_apply).
+    #[doc(alias = "xpc_dictionary_apply")]
+    #[inline]
+    pub fn iter(&self) -> DictionaryIter<'_> {
+        let mut entries = Vec::with_capacity(self.len().min(MAX_PREALLOCATED_ENTRIES));
+        let ControlFlow::Continue(()) = self.apply(|key, value| {
+            entries.push((key, value));
+            ControlFlow::<Infallible>::Continue(())
+        });
+        DictionaryIter {
+            entries: entries.into_iter(),
+        }
+    }
+
+    /// Calls `f` with each key and value, in no particular order, until `f` returns
+    /// [`ControlFlow::Break`].
+    ///
+    /// Unlike [`iter`](Self::iter), it collects nothing, and a break stops libxpc's walk. A panic in
+    /// `f` stops the walk too, and then unwinds from here.
+    ///
+    /// ```
+    /// use std::ops::ControlFlow;
+    ///
+    /// use xpc::message::{Dictionary, MessageRef};
+    ///
+    /// let sizes = Dictionary::builder()
+    ///     .insert_int64(c"small", 10)
+    ///     .insert_int64(c"large", 9000)
+    ///     .build();
+    ///
+    /// let large = sizes.try_for_each(|key, value| match value {
+    ///     MessageRef::Int64(n) if n.value() > 1000 => ControlFlow::Break(key),
+    ///     _ => ControlFlow::Continue(()),
+    /// });
+    /// assert_eq!(large, ControlFlow::Break(c"large"));
+    /// ```
+    ///
+    /// This corresponds to [`xpc_dictionary_apply`](libxpc_sys::xpc_dictionary_apply).
+    #[doc(alias = "xpc_dictionary_apply")]
+    #[inline]
+    pub fn try_for_each<'a, B, F>(&'a self, mut f: F) -> ControlFlow<B>
+    where
+        F: FnMut(&'a CStr, MessageRef<'a>) -> ControlFlow<B>,
+    {
+        self.apply(|key, value| f(key, MessageRef::from(value)))
+    }
+
+    /// Calls `f` with each entry from inside `xpc_dictionary_apply`, stopping at a break or a
+    /// panic. The panic resumes once libxpc has returned.
+    ///
+    /// Coverage scores each instantiation separately, so the branches live in [`keep_going`] and
+    /// [`resume`], which aren't generic.
+    fn apply<'a, B>(
+        &'a self,
+        mut f: impl FnMut(&'a CStr, &'a Object) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        let mut stop = None;
+        let mut panicked = None;
+        let applier = |key: &CStr, value: &Object| {
+            // SAFETY: The dictionary owns its keys and values, and nothing changes it while `self`
+            // is borrowed, so both live as long as `self`
+            let (key, value) = unsafe { (&*ptr::from_ref(key), &*ptr::from_ref(value)) };
+            let result = panic::catch_unwind(AssertUnwindSafe(|| {
+                stop = f(key, value).break_value();
+                stop.is_none()
+            }));
+            keep_going(result, &mut panicked)
+        };
+        // SAFETY: `self` is a live dictionary, and `xpc_dictionary_apply` calls the block on this
+        // thread, one entry at a time, and only before it returns
+        unsafe {
+            with_stack_applier_block(applier, |block| xpc_dictionary_apply(self.as_ptr(), block));
+        }
+        resume(panicked);
+        stop.map_or(ControlFlow::Continue(()), ControlFlow::Break)
+    }
+
     /// Returns a builder for the reply to this message, or `None` if it isn't a request awaiting a
     /// reply.
     ///
@@ -329,6 +441,72 @@ impl Dictionary {
     }
 }
 
+/// Returns whether an applier should continue, and keeps the payload of a panic, which stops it.
+fn keep_going(result: thread::Result<bool>, panicked: &mut Option<Box<dyn Any + Send>>) -> bool {
+    result.unwrap_or_else(|payload| {
+        *panicked = Some(payload);
+        false
+    })
+}
+
+/// Resumes a panic that [`keep_going`] kept.
+fn resume(panicked: Option<Box<dyn Any + Send>>) {
+    if let Some(payload) = panicked {
+        panic::resume_unwind(payload);
+    }
+}
+
+/// The most entries [`Dictionary::iter`] allocates for up front. A received message reports the
+/// count its sender declared, so a larger count only grows the buffer as entries arrive.
+const MAX_PREALLOCATED_ENTRIES: usize = 1024;
+
+/// An iterator over a dictionary's keys and values, from [`Dictionary::iter`].
+#[derive(Debug, Clone)]
+#[must_use = "iterators do nothing unless consumed"]
+pub struct DictionaryIter<'a> {
+    entries: vec::IntoIter<(&'a CStr, &'a Object)>,
+}
+
+impl<'a> Iterator for DictionaryIter<'a> {
+    type Item = (&'a CStr, MessageRef<'a>);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.entries
+            .next()
+            .map(|(key, value)| (key, MessageRef::from(value)))
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.entries.size_hint()
+    }
+}
+
+impl ExactSizeIterator for DictionaryIter<'_> {}
+
+impl FusedIterator for DictionaryIter<'_> {}
+
+impl<'a> IntoIterator for &'a Dictionary {
+    type Item = (&'a CStr, MessageRef<'a>);
+    type IntoIter = DictionaryIter<'a>;
+
+    #[inline]
+    fn into_iter(self) -> DictionaryIter<'a> {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Retained<Dictionary> {
+    type Item = (&'a CStr, MessageRef<'a>);
+    type IntoIter = DictionaryIter<'a>;
+
+    #[inline]
+    fn into_iter(self) -> DictionaryIter<'a> {
+        self.iter()
+    }
+}
+
 macro_rules! inserts {
     () => {
         /// Inserts `value` for `key`, replacing any value already there.
@@ -340,12 +518,16 @@ macro_rules! inserts {
         /// Panics in debug builds if `value` is a connection.
         #[doc(alias = "xpc_dictionary_set_value")]
         #[inline]
-        pub fn insert(self, key: &CStr, value: impl Value) -> Self {
-            let obj = value.as_object();
-            debug_assert_not_connection(obj);
-            // SAFETY: `obj` is a live XPC object, and the dictionary takes its own retain on it
-            unsafe { xpc_dictionary_set_value(self.dict.as_ptr(), key.as_ptr(), obj.as_ptr()) };
+        pub fn insert(mut self, key: &CStr, value: impl Value) -> Self {
+            self.set(key, value.as_object());
             self
+        }
+
+        #[inline]
+        fn set(&mut self, key: &CStr, value: &Object) {
+            debug_assert_not_connection(value);
+            // SAFETY: The dictionary is live and unshared, and it takes its own retain on `value`
+            unsafe { xpc_dictionary_set_value(self.dict.as_ptr(), key.as_ptr(), value.as_ptr()) };
         }
 
         inserts! {
@@ -438,6 +620,53 @@ impl DictionaryBuilder {
     }
 }
 
+macro_rules! extend {
+    ($($builder:ty),*) => {$(
+        /// Inserts each key and value, replacing any value already there.
+        ///
+        /// # Panics
+        ///
+        /// Panics in debug builds if a value is a connection.
+        impl<K: AsRef<CStr>, V: Value> Extend<(K, V)> for $builder {
+            #[inline]
+            fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
+                for (key, value) in iter {
+                    self.set(key.as_ref(), value.as_object());
+                }
+            }
+        }
+    )*};
+}
+
+extend!(DictionaryBuilder, ReplyBuilder);
+
+/// Builds a dictionary from keys and values. A later value replaces an earlier one for the same
+/// key.
+///
+/// ```
+/// use xpc::message::{DictionaryBuilder, Int64};
+///
+/// let sizes = [(c"width", 800), (c"height", 600)];
+/// let message = sizes
+///     .into_iter()
+///     .map(|(key, n)| (key, Int64::new(n)))
+///     .collect::<DictionaryBuilder>()
+///     .build();
+/// assert_eq!(message.get_int64(c"height"), Some(600));
+/// ```
+///
+/// # Panics
+///
+/// Panics in debug builds if a value is a connection.
+impl<K: AsRef<CStr>, V: Value> FromIterator<(K, V)> for DictionaryBuilder {
+    #[inline]
+    fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Self {
+        let mut builder = Dictionary::builder();
+        builder.extend(iter);
+        builder
+    }
+}
+
 impl Default for DictionaryBuilder {
     #[inline]
     fn default() -> Self {
@@ -462,16 +691,6 @@ impl ReplyBuilder {
         // reads it during the call
         unsafe { xpc_connection_send_message(conn, self.dict.as_ptr()) }
     }
-}
-
-/// Aborts if `copy` is null. libxpc can copy any dictionary, so a null copy means it ran out of
-/// memory.
-#[inline]
-fn non_null_or_abort(copy: xpc_object_t) -> xpc_object_t {
-    if copy.is_null() {
-        crate::block::abort();
-    }
-    copy
 }
 
 #[repr(transparent)]
