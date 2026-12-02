@@ -14,6 +14,13 @@
 //! Handlers run on XPC's threads. A connection delivers its events one at a time, and a
 //! panic in any handler aborts the process.
 //!
+//! ## XPC features
+//!
+//! - Connections to launchd Mach services, with callback and async forms: [`connection`]
+//! - Messages of typed XPC values: [`message`]
+//! - Peer validation by code signature and credentials:
+//!   [`PeerConnectionBuilder`](connection::PeerConnectionBuilder)
+//!
 //! ## Callbacks or streams
 //!
 //! Each connection type comes in two forms with the same name. The [`connection`] types call a

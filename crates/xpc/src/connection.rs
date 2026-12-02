@@ -27,6 +27,7 @@ use std::{
     ffi::CStr,
     fmt,
     hash::{Hash, Hasher},
+    io,
 };
 
 use crate::{
@@ -91,6 +92,52 @@ impl PeerConnection {
         F: Fn(&PeerConnection, Result<&Dictionary, Error>) + Send + Sync + 'static,
     {
         Self::start(InactiveConnection::mach_service(name), handler)
+    }
+
+    /// Returns a builder for a connection to the Mach service `name`, which can require the
+    /// service to run in the system domain or to satisfy a code-signing requirement.
+    ///
+    /// A Mach service name isn't a credential. Any program the user runs can install a launch
+    /// agent that registers the same name, and [`connect`](Self::connect) reaches whichever
+    /// service launchd finds. [`privileged`](PeerConnectionBuilder::privileged) limits the lookup
+    /// to launch daemons, which only root can install.
+    /// [`peer_requirement`](PeerConnectionBuilder::peer_requirement) checks the code signature of
+    /// what the service sends, so the client can trust the replies it gets. Requests still reach a
+    /// service that fails it, so a client that sends secrets to a launch agent should first get a
+    /// reply that passes.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use xpc::connection::PeerConnection;
+    ///
+    /// let connection = PeerConnection::builder(c"com.example.echo")
+    ///     .privileged()
+    ///     .peer_requirement(c"anchor apple generic and certificate leaf[subject.OU] = \"TEAMID\"")
+    ///     .connect(|_connection, message| println!("{message:?}"))?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[inline]
+    pub fn builder<T>(name: &T) -> PeerConnectionBuilder<'_>
+    where
+        T: AsRef<CStr> + ?Sized,
+    {
+        PeerConnectionBuilder {
+            name: name.as_ref(),
+            privileged: false,
+            requirement: None,
+        }
+    }
+
+    pub(crate) fn start_requiring<F>(
+        inactive: InactiveConnection,
+        requirement: Option<&CStr>,
+        handler: F,
+    ) -> io::Result<Self>
+    where
+        F: Fn(&PeerConnection, Result<&Dictionary, Error>) + Send + Sync + 'static,
+    {
+        Ok(Self::start(require(inactive, requirement)?, handler))
     }
 
     pub(crate) fn start<F>(inactive: InactiveConnection, handler: F) -> Self
@@ -202,6 +249,64 @@ impl PeerConnection {
             conn: self.conn.clone(),
             closed: self.closed.clone(),
         }
+    }
+
+    /// Returns the PID of the peer, or `None` while the peer is unknown.
+    ///
+    /// The peer's identity suits logs and decisions about the user behind the peer, such as a
+    /// daemon that acts only for the user who connected. A PID can name another process once the
+    /// peer exits, and a user ID says nothing about the program, so use a code-signing requirement
+    /// to check which program the peer is.
+    ///
+    /// A connection a listener accepted knows its peer from the start, so
+    /// [`IncomingConnection::euid`] and the rest can turn a client away before it activates. A
+    /// connection from [`connect`](Self::connect) learns its peer from the first message the
+    /// service sends, and one whose service never answers never learns it.
+    ///
+    /// This corresponds to [`xpc_connection_get_pid`](libxpc_sys::xpc_connection_get_pid).
+    #[doc(alias = "xpc_connection_get_pid")]
+    #[must_use]
+    #[inline]
+    pub fn pid(&self) -> Option<i32> {
+        self.peer(Connection::pid)
+    }
+
+    /// Returns the effective user ID of the peer when the connection was made, or `None` while
+    /// the peer is unknown, as for [`pid`](Self::pid).
+    ///
+    /// This corresponds to [`xpc_connection_get_euid`](libxpc_sys::xpc_connection_get_euid).
+    #[doc(alias = "xpc_connection_get_euid")]
+    #[must_use]
+    #[inline]
+    pub fn euid(&self) -> Option<u32> {
+        self.peer(Connection::euid)
+    }
+
+    /// Returns the effective group ID of the peer when the connection was made, or `None` while
+    /// the peer is unknown, as for [`pid`](Self::pid).
+    ///
+    /// This corresponds to [`xpc_connection_get_egid`](libxpc_sys::xpc_connection_get_egid).
+    #[doc(alias = "xpc_connection_get_egid")]
+    #[must_use]
+    #[inline]
+    pub fn egid(&self) -> Option<u32> {
+        self.peer(Connection::egid)
+    }
+
+    /// Returns the audit session ID of the peer when the connection was made, or `None` while
+    /// the peer is unknown, as for [`pid`](Self::pid).
+    ///
+    /// This corresponds to [`xpc_connection_get_asid`](libxpc_sys::xpc_connection_get_asid).
+    #[doc(alias = "xpc_connection_get_asid")]
+    #[must_use]
+    #[inline]
+    pub fn asid(&self) -> Option<i32> {
+        self.peer(Connection::asid)
+    }
+
+    #[inline]
+    fn peer<T>(&self, credential: impl FnOnce(&Connection) -> T) -> Option<T> {
+        peer(&self.conn, credential)
     }
 
     #[inline]
@@ -397,6 +502,49 @@ impl Listener {
         Self::start(InactiveConnection::mach_service_listener(name), handler)
     }
 
+    /// Returns a builder for a listener on the Mach service `name`, which can require each client
+    /// to satisfy a code-signing requirement.
+    ///
+    /// Any process that can look up the name can connect. A service that should answer only its
+    /// own programs, such as the app that installs it, sets a
+    /// [`peer_requirement`](ListenerBuilder::peer_requirement) that names their signature, and
+    /// libxpc turns everyone else away before the handler runs.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use xpc::connection::Listener;
+    ///
+    /// let _listener = Listener::builder(c"com.example.echo")
+    ///     .peer_requirement(c"anchor apple generic and certificate leaf[subject.OU] = \"TEAMID\"")
+    ///     .listen(|incoming| {
+    ///         let Ok(incoming) = incoming else { return };
+    ///         incoming.activate(|_connection, message| println!("{message:?}")).detach();
+    ///     })?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[inline]
+    pub fn builder<T>(name: &T) -> ListenerBuilder<'_>
+    where
+        T: AsRef<CStr> + ?Sized,
+    {
+        ListenerBuilder {
+            name: name.as_ref(),
+            requirement: None,
+        }
+    }
+
+    pub(crate) fn start_requiring<F>(
+        inactive: InactiveConnection,
+        requirement: Option<&CStr>,
+        handler: F,
+    ) -> io::Result<Self>
+    where
+        F: Fn(Result<IncomingConnection, Error>) + Send + Sync + 'static,
+    {
+        Ok(Self::start(require(inactive, requirement)?, handler))
+    }
+
     pub(crate) fn start<F>(inactive: InactiveConnection, handler: F) -> Self
     where
         F: Fn(Result<IncomingConnection, Error>) + Send + Sync + 'static,
@@ -446,6 +594,232 @@ impl IncomingConnection {
     {
         PeerConnection::start(self.inactive, handler)
     }
+
+    /// Returns the PID of the client, as [`PeerConnection::pid`] does.
+    ///
+    /// The client is known before it activates, so a listener can check it and drop the
+    /// `IncomingConnection` to turn the client away.
+    ///
+    /// ```no_run
+    /// use xpc::connection::Listener;
+    ///
+    /// let _listener = Listener::listen(c"com.example.helper", |incoming| {
+    ///     let Ok(incoming) = incoming else { return };
+    ///     if incoming.euid() != Some(0) {
+    ///         return;
+    ///     }
+    ///     incoming
+    ///         .activate(|_connection, message| println!("request from root: {message:?}"))
+    ///         .detach();
+    /// });
+    /// ```
+    ///
+    /// This corresponds to [`xpc_connection_get_pid`](libxpc_sys::xpc_connection_get_pid).
+    #[doc(alias = "xpc_connection_get_pid")]
+    #[must_use]
+    #[inline]
+    pub fn pid(&self) -> Option<i32> {
+        peer(self.inactive.connection(), Connection::pid)
+    }
+
+    /// Returns the effective user ID of the client when it connected, as
+    /// [`PeerConnection::euid`] does.
+    ///
+    /// This corresponds to [`xpc_connection_get_euid`](libxpc_sys::xpc_connection_get_euid).
+    #[doc(alias = "xpc_connection_get_euid")]
+    #[must_use]
+    #[inline]
+    pub fn euid(&self) -> Option<u32> {
+        peer(self.inactive.connection(), Connection::euid)
+    }
+
+    /// Returns the effective group ID of the client when it connected, as
+    /// [`PeerConnection::egid`] does.
+    ///
+    /// This corresponds to [`xpc_connection_get_egid`](libxpc_sys::xpc_connection_get_egid).
+    #[doc(alias = "xpc_connection_get_egid")]
+    #[must_use]
+    #[inline]
+    pub fn egid(&self) -> Option<u32> {
+        peer(self.inactive.connection(), Connection::egid)
+    }
+
+    /// Returns the audit session ID of the client when it connected, as
+    /// [`PeerConnection::asid`] does.
+    ///
+    /// This corresponds to [`xpc_connection_get_asid`](libxpc_sys::xpc_connection_get_asid).
+    #[doc(alias = "xpc_connection_get_asid")]
+    #[must_use]
+    #[inline]
+    pub fn asid(&self) -> Option<i32> {
+        peer(self.inactive.connection(), Connection::asid)
+    }
+}
+
+/// Reads a credential of the peer on `conn`. libxpc reports PID 0, which no peer process can have,
+/// until it knows the peer. The other credentials mean nothing until then, and an euid of 0 would
+/// read as root.
+#[inline]
+fn peer<T>(conn: &Connection, credential: impl FnOnce(&Connection) -> T) -> Option<T> {
+    (conn.pid() != 0).then(|| credential(conn))
+}
+
+/// A builder for a [`PeerConnection`] to a Mach service, from [`PeerConnection::builder`].
+#[derive(Clone, Copy, Debug)]
+#[must_use = "a builder does nothing until it connects"]
+pub struct PeerConnectionBuilder<'a> {
+    name: &'a CStr,
+    privileged: bool,
+    requirement: Option<&'a CStr>,
+}
+
+impl<'a> PeerConnectionBuilder<'a> {
+    /// Requires the service to satisfy the code-signing `requirement`, written in Apple's
+    /// [code signing requirement
+    /// language](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
+    ///
+    /// Common requirements:
+    ///
+    /// | Requirement | Accepts |
+    /// |---|---|
+    /// | `anchor apple generic and certificate leaf[subject.OU] = "TEAMID"` | Any program your team signed |
+    /// | `identifier "com.example.helper" and anchor apple generic and certificate leaf[subject.OU] = "TEAMID"` | One program your team signed |
+    /// | `anchor apple` | Apple's own programs |
+    ///
+    /// `codesign -d -r- <path>` prints a program's designated requirement, which accepts that
+    /// program and its future versions.
+    ///
+    /// libxpc checks every message the service sends. A failing reply arrives as an
+    /// [`ErrorKind::PeerCodeSigningRequirement`] error in its place, and a failing message without
+    /// a reply arrives as that error in the handler. Messages the client sends still reach a
+    /// service that fails the requirement.
+    ///
+    /// A second call replaces the requirement. To require several things, join them with `and`.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_set_peer_code_signing_requirement`](libxpc_sys::xpc_connection_set_peer_code_signing_requirement).
+    #[doc(alias = "xpc_connection_set_peer_code_signing_requirement")]
+    #[inline]
+    pub fn peer_requirement<T>(mut self, requirement: &'a T) -> Self
+    where
+        T: AsRef<CStr> + ?Sized,
+    {
+        self.requirement = Some(requirement.as_ref());
+        self
+    }
+
+    /// Connects only to a service in the system domain, such as a launch daemon, so a user's own
+    /// agent can't stand in for it.
+    ///
+    /// This corresponds to
+    /// [`XPC_CONNECTION_MACH_SERVICE_PRIVILEGED`](libxpc_sys::XPC_CONNECTION_MACH_SERVICE_PRIVILEGED).
+    #[doc(alias = "XPC_CONNECTION_MACH_SERVICE_PRIVILEGED")]
+    #[inline]
+    pub fn privileged(mut self) -> Self {
+        self.privileged = true;
+        self
+    }
+
+    /// Connects, calling `handler` on XPC's queue for each message or error, as
+    /// [`PeerConnection::connect`] does.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_create_mach_service`](libxpc_sys::xpc_connection_create_mach_service).
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc can't parse the code-signing
+    /// requirement.
+    ///
+    /// # Aborts
+    ///
+    /// Aborts the process if `handler` panics.
+    #[doc(alias = "xpc_connection_create_mach_service")]
+    #[inline]
+    pub fn connect<F>(self, handler: F) -> io::Result<PeerConnection>
+    where
+        F: Fn(&PeerConnection, Result<&Dictionary, Error>) + Send + Sync + 'static,
+    {
+        let inactive = if self.privileged {
+            InactiveConnection::privileged_mach_service(self.name)
+        } else {
+            InactiveConnection::mach_service(self.name)
+        };
+        PeerConnection::start_requiring(inactive, self.requirement, handler)
+    }
+}
+
+/// A builder for a [`Listener`] on a Mach service, from [`Listener::builder`].
+#[derive(Clone, Copy, Debug)]
+#[must_use = "a builder does nothing until it listens"]
+pub struct ListenerBuilder<'a> {
+    name: &'a CStr,
+    requirement: Option<&'a CStr>,
+}
+
+impl<'a> ListenerBuilder<'a> {
+    /// Requires every client to satisfy the code-signing `requirement`, written in Apple's
+    /// [code signing requirement
+    /// language](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
+    /// [`PeerConnectionBuilder::peer_requirement`] lists common requirements.
+    ///
+    /// The handler never sees a client that fails it. libxpc drops that client's messages, and
+    /// the client's requests fail with
+    /// [`ErrorKind::ConnectionInterrupted`](crate::error::ErrorKind::ConnectionInterrupted).
+    ///
+    /// A second call replaces the requirement. To require several things, join them with `and`.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_set_peer_code_signing_requirement`](libxpc_sys::xpc_connection_set_peer_code_signing_requirement).
+    #[doc(alias = "xpc_connection_set_peer_code_signing_requirement")]
+    #[inline]
+    pub fn peer_requirement<T>(mut self, requirement: &'a T) -> Self
+    where
+        T: AsRef<CStr> + ?Sized,
+    {
+        self.requirement = Some(requirement.as_ref());
+        self
+    }
+
+    /// Listens, calling `handler` on XPC's queue for each connecting client or error, as
+    /// [`Listener::listen`] does.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_create_mach_service`](libxpc_sys::xpc_connection_create_mach_service) with
+    /// [`XPC_CONNECTION_MACH_SERVICE_LISTENER`](libxpc_sys::XPC_CONNECTION_MACH_SERVICE_LISTENER).
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc can't parse the code-signing
+    /// requirement.
+    ///
+    /// # Aborts
+    ///
+    /// Aborts the process if `handler` panics.
+    #[doc(alias = "xpc_connection_create_mach_service")]
+    #[inline]
+    pub fn listen<F>(self, handler: F) -> io::Result<Listener>
+    where
+        F: Fn(Result<IncomingConnection, Error>) + Send + Sync + 'static,
+    {
+        Listener::start_requiring(
+            InactiveConnection::mach_service_listener(self.name),
+            self.requirement,
+            handler,
+        )
+    }
+}
+
+/// Sets `requirement`, if any, before the connection activates, so no message escapes it.
+#[inline]
+fn require(
+    inactive: InactiveConnection,
+    requirement: Option<&CStr>,
+) -> io::Result<InactiveConnection> {
+    if let Some(requirement) = requirement {
+        inactive.set_peer_requirement(requirement)?;
+    }
+    Ok(inactive)
 }
 
 /// Calls `f` with a message or error. Peers only reach a listener, so `f` never sees them.

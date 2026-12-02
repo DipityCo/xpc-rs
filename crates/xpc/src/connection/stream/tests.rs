@@ -1,7 +1,8 @@
 use futures::{StreamExt, executor::block_on};
 
-use super::{Listener, PeerConnection, Reply};
+use super::{Listener, PeerConnection, Reply, forward};
 use crate::{
+    connection,
     error::ErrorKind,
     low_level::anonymous_listener,
     message::{Data, Dictionary, MessageRef},
@@ -21,6 +22,110 @@ fn missing_mach_services_report_invalid() {
     let error = block_on(service.next()).unwrap().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
     assert!(block_on(service.next()).is_none());
+}
+
+#[test]
+fn builders_reach_missing_mach_services() {
+    for privileged in [false, true] {
+        let builder = PeerConnection::builder(MISSING).peer_requirement(c"anchor apple");
+        let builder = if privileged {
+            builder.privileged()
+        } else {
+            builder
+        };
+        let mut client = builder.connect().unwrap();
+        client.send_message(Dictionary::builder().build());
+        let error = block_on(client.next()).unwrap().unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
+    }
+    let mut client = PeerConnection::builder(MISSING).connect().unwrap();
+    client.send_message(Dictionary::builder().build());
+    let error = block_on(client.next()).unwrap().unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
+
+    let mut service = Listener::builder(MISSING).listen().unwrap();
+    let error = block_on(service.next()).unwrap().unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
+
+    let mut service = Listener::builder(MISSING)
+        .peer_requirement(c"anchor apple")
+        .listen()
+        .unwrap();
+    let error = block_on(service.next()).unwrap().unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
+}
+
+#[test]
+fn builders_reject_an_invalid_requirement() {
+    let error = PeerConnection::builder(MISSING)
+        .peer_requirement(c"not a requirement ((")
+        .connect()
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+
+    let error = Listener::builder(MISSING)
+        .peer_requirement(c"not a requirement ((")
+        .listen()
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+#[test]
+#[expect(
+    clippy::used_underscore_binding,
+    reason = "reads the private `_listener` field"
+)]
+fn stream_peers_report_the_process_on_the_other_side() {
+    let mut service = Listener::start(anonymous_listener());
+    let client = PeerConnection::start(service._listener.connect());
+    assert_eq!(
+        (client.pid(), client.euid(), client.egid(), client.asid()),
+        (None, None, None, None)
+    );
+    let reply = client.send_message_with_reply(Dictionary::builder().build());
+
+    let mut peer = block_on(service.next()).unwrap().unwrap();
+    let pid = i32::try_from(std::process::id()).unwrap();
+    assert_eq!(peer.pid(), Some(pid));
+    let request = block_on(peer.next()).unwrap().unwrap();
+    request.create_reply().unwrap().send();
+    block_on(reply).unwrap();
+
+    assert!(peer.euid().is_some() && peer.egid().is_some() && peer.asid().is_some());
+    assert_eq!(
+        (client.pid(), client.euid(), client.egid(), client.asid()),
+        (peer.pid(), peer.euid(), peer.egid(), peer.asid())
+    );
+}
+
+#[test]
+#[expect(
+    clippy::used_underscore_binding,
+    reason = "reads the private `_listener` field"
+)]
+fn a_stream_service_that_fails_the_requirement_is_refused() {
+    let mut service = Listener::start(anonymous_listener());
+    let (handler, messages) = forward();
+    let mut client = PeerConnection {
+        connection: connection::PeerConnection::start_requiring(
+            service._listener.connect(),
+            Some(c"anchor apple"),
+            handler,
+        )
+        .unwrap(),
+        messages,
+    };
+    let reply = client.send_message_with_reply(Dictionary::builder().build());
+
+    let mut peer = block_on(service.next()).unwrap().unwrap();
+    let request = block_on(peer.next()).unwrap().unwrap();
+    request.create_reply().unwrap().send();
+    let error = block_on(reply).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::PeerCodeSigningRequirement);
+
+    peer.send_message(Dictionary::builder().build());
+    let error = block_on(client.next()).unwrap().unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::PeerCodeSigningRequirement);
 }
 
 #[test]

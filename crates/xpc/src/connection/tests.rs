@@ -1,5 +1,6 @@
 use std::{
-    ffi::CString,
+    ffi::{CStr, CString},
+    io,
     ops::ControlFlow,
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
@@ -7,7 +8,7 @@ use std::{
 
 use super::{Listener, PeerConnection, on_incoming, on_message};
 use crate::{
-    error::ErrorKind,
+    error::{Error, ErrorKind},
     low_level::{Event, anonymous_listener},
     message::{Data, Dictionary, Int64, MessageRef},
     rc::Retained,
@@ -698,4 +699,262 @@ fn a_sender_fails_once_the_peer_leaves() {
     assert!(senders.remove(&after));
     let error = sender.send_message(message()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
+}
+
+const APPLE_ONLY: &CStr = c"anchor apple";
+
+/// Returns a code-signing requirement that this test binary meets, or `None` when the binary is
+/// unsigned, since unsigned code fails every requirement, even `always`. ld64 signs arm64 output
+/// ad hoc with the file name as the identifier, but leaves `x86_64` output unsigned.
+fn own_requirement() -> Option<CString> {
+    let exe = std::env::current_exe().unwrap();
+    let signed = std::process::Command::new("codesign")
+        .arg("-d")
+        .arg(&exe)
+        .output()
+        .unwrap()
+        .status
+        .success();
+    let name = exe.file_name().unwrap().to_str().unwrap();
+    signed.then(|| CString::new(format!("identifier \"{name}\"")).unwrap())
+}
+
+fn id(flag: &str) -> u32 {
+    let out = std::process::Command::new("id").arg(flag).output().unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+fn reply(message: Result<&Dictionary, Error>) {
+    if let Some(reply) = message.ok().and_then(Dictionary::create_reply) {
+        reply.send();
+    }
+}
+
+type Kinds = mpsc::Receiver<Option<ErrorKind>>;
+fn error_kinds() -> (
+    impl Fn(&PeerConnection, Result<&Dictionary, Error>) + Send + Sync + 'static,
+    Kinds,
+) {
+    let (tx, rx) = mpsc::channel();
+    let handler = move |_: &PeerConnection, message: Result<&Dictionary, Error>| {
+        let _ = tx.send(message.err().map(|error| error.kind()));
+    };
+    (handler, rx)
+}
+
+#[test]
+fn builders_reach_missing_mach_services() {
+    let (handler, rx) = error_kinds();
+    let client = PeerConnection::builder(MISSING).connect(handler).unwrap();
+    client.send_message(message());
+    assert_eq!(
+        rx.recv_timeout(TIMEOUT).unwrap(),
+        Some(ErrorKind::ConnectionInvalid)
+    );
+
+    let (handler, rx) = error_kinds();
+    let client = PeerConnection::builder(MISSING)
+        .peer_requirement(APPLE_ONLY)
+        .privileged()
+        .connect(handler)
+        .unwrap();
+    client.send_message(message());
+    assert_eq!(
+        rx.recv_timeout(TIMEOUT).unwrap(),
+        Some(ErrorKind::ConnectionInvalid)
+    );
+
+    let (tx, rx) = mpsc::channel();
+    let _listener = Listener::builder(MISSING)
+        .listen(move |peer| {
+            let _ = tx.send(peer.err().map(|error| error.kind()));
+        })
+        .unwrap();
+    assert_eq!(
+        rx.recv_timeout(TIMEOUT).unwrap(),
+        Some(ErrorKind::ConnectionInvalid)
+    );
+
+    let (tx, rx) = mpsc::channel();
+    let _listener = Listener::builder(MISSING)
+        .peer_requirement(APPLE_ONLY)
+        .listen(move |peer| {
+            let _ = tx.send(peer.err().map(|error| error.kind()));
+        })
+        .unwrap();
+    assert_eq!(
+        rx.recv_timeout(TIMEOUT).unwrap(),
+        Some(ErrorKind::ConnectionInvalid)
+    );
+}
+
+#[test]
+fn builders_reject_an_invalid_requirement() {
+    for requirement in [c"not a requirement ((", c""] {
+        let error = PeerConnection::builder(MISSING)
+            .peer_requirement(requirement)
+            .connect(|_, _| {})
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+
+        let error = Listener::builder(MISSING)
+            .peer_requirement(requirement)
+            .listen(|_| {})
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+}
+
+#[test]
+fn a_second_requirement_replaces_the_first() {
+    let invalid = c"not a requirement ((";
+    assert!(
+        PeerConnection::builder(MISSING)
+            .peer_requirement(invalid)
+            .peer_requirement(APPLE_ONLY)
+            .connect(|_, _| {})
+            .is_ok()
+    );
+    assert!(
+        Listener::builder(MISSING)
+            .peer_requirement(invalid)
+            .peer_requirement(APPLE_ONLY)
+            .listen(|_| {})
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_service_that_fails_the_requirement_is_refused() {
+    let listener = replying_listener();
+    let (handler, rx) = error_kinds();
+    let client =
+        PeerConnection::start_requiring(listener.connect(), Some(APPLE_ONLY), handler).unwrap();
+
+    let error = client.send_message_with_reply_sync(message()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::PeerCodeSigningRequirement);
+    assert!(rx.try_recv().is_err());
+
+    // `replying_listener` echoes a plain message back, so the handler gets the error instead
+    client.send_message(message());
+    assert_eq!(
+        rx.recv_timeout(TIMEOUT).unwrap(),
+        Some(ErrorKind::PeerCodeSigningRequirement)
+    );
+}
+
+#[test]
+fn a_service_that_meets_the_requirement_replies() {
+    let Some(requirement) = own_requirement() else {
+        return;
+    };
+    let listener = replying_listener();
+    let client =
+        PeerConnection::start_requiring(listener.connect(), Some(&requirement), |_, _| {}).unwrap();
+    let reply = client.send_message_with_reply_sync(message()).unwrap();
+    assert_eq!(echoed_hello(&reply), Some(b"hi".to_vec()));
+}
+
+#[test]
+fn a_listener_never_sees_a_client_that_fails_the_requirement() {
+    let (tx, rx) = mpsc::channel();
+    let listener = Listener::start_requiring(anonymous_listener(), Some(APPLE_ONLY), move |peer| {
+        let _ = tx.send(peer.is_ok());
+    })
+    .unwrap();
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+
+    let error = client.send_message_with_reply_sync(message()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionInterrupted);
+    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[test]
+fn a_listener_accepts_a_client_that_meets_the_requirement() {
+    let Some(requirement) = own_requirement() else {
+        return;
+    };
+    let listener = Listener::start_requiring(anonymous_listener(), Some(&requirement), |peer| {
+        if let Ok(peer) = peer {
+            peer.activate(|_, message| reply(message)).detach();
+        }
+    })
+    .unwrap();
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    assert!(client.send_message_with_reply_sync(message()).is_ok());
+}
+
+#[test]
+fn peers_report_the_process_on_the_other_side() {
+    let (tx, rx) = mpsc::channel();
+    let listener = Listener::start(anonymous_listener(), move |peer| {
+        if let Ok(peer) = peer {
+            let tx = tx.clone();
+            peer.activate(move |conn, message| {
+                let _ = tx.send((conn.pid(), conn.euid(), conn.egid(), conn.asid()));
+                reply(message);
+            })
+            .detach();
+        }
+    });
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+
+    // A connecting client learns its peer from the first message the peer sends
+    assert_eq!(
+        (client.pid(), client.euid(), client.egid(), client.asid()),
+        (None, None, None, None)
+    );
+    client.send_message_with_reply_sync(message()).unwrap();
+
+    let pid = i32::try_from(std::process::id()).unwrap();
+    let (user, group) = (id("-u"), id("-g"));
+    let (peer_pid, peer_user, peer_group, asid) = rx.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(
+        (peer_pid, peer_user, peer_group),
+        (Some(pid), Some(user), Some(group))
+    );
+    assert!(asid.is_some());
+    assert_eq!(
+        (client.pid(), client.euid(), client.egid(), client.asid()),
+        (Some(pid), Some(user), Some(group), asid)
+    );
+}
+
+#[test]
+fn an_incoming_client_is_known_before_it_activates() {
+    let (tx, rx) = mpsc::channel();
+    let listener = Listener::start(anonymous_listener(), move |peer| {
+        if let Ok(peer) = peer {
+            let _ = tx.send((peer.pid(), peer.euid(), peer.egid(), peer.asid()));
+            peer.activate(|_, message| reply(message)).detach();
+        }
+    });
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    client.send_message_with_reply_sync(message()).unwrap();
+
+    let pid = i32::try_from(std::process::id()).unwrap();
+    let (peer_pid, peer_user, peer_group, asid) = rx.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(
+        (peer_pid, peer_user, peer_group),
+        (Some(pid), Some(id("-u")), Some(id("-g")))
+    );
+    assert!(asid.is_some());
+}
+
+#[test]
+fn a_client_refused_by_its_listener_never_learns_its_peer() {
+    let listener =
+        Listener::start_requiring(anonymous_listener(), Some(APPLE_ONLY), |_| {}).unwrap();
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    assert!(client.send_message_with_reply_sync(message()).is_err());
+
+    // libxpc reports euid `u32::MAX` here, but the PID stays 0
+    assert_eq!(
+        (client.pid(), client.euid(), client.egid(), client.asid()),
+        (None, None, None, None)
+    );
 }
