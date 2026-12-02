@@ -21,11 +21,15 @@
 
 #![forbid(unsafe_code)]
 
-use std::{ffi::CStr, fmt};
+use std::{
+    ffi::CStr,
+    fmt,
+    hash::{Hash, Hasher},
+};
 
 use crate::{
-    error::Error,
-    low_level::{Connection, Event, InactiveConnection},
+    error::{Error, ErrorKind},
+    low_level::{ClosedFlag, Connection, Event, InactiveConnection},
     message::Dictionary,
     rc::Retained,
 };
@@ -36,6 +40,7 @@ use crate::{
 #[must_use = "dropping a `PeerConnection` cancels its connection"]
 pub struct PeerConnection {
     conn: Retained<Connection>,
+    closed: ClosedFlag,
     detached: bool,
 }
 
@@ -86,19 +91,25 @@ impl PeerConnection {
     where
         F: Fn(&PeerConnection, Result<&Dictionary, Error>) + Send + Sync + 'static,
     {
+        let closed = ClosedFlag::new();
         let conn = inactive.activate_with(|conn| {
             // libxpc drops the handler only after the connection is invalid, so this `PeerConnection`'s
             // cancel on drop changes nothing
             let handle = Self {
                 conn,
+                closed: closed.clone(),
                 detached: false,
             };
             move |_: &Connection, event: Event<'_>| {
+                if matches!(event, Event::Error(e) if e.kind() == ErrorKind::ConnectionInvalid) {
+                    handle.close();
+                }
                 on_message(event, |message| handler(&handle, message));
             }
         });
         Self {
             conn,
+            closed,
             detached: false,
         }
     }
@@ -166,6 +177,7 @@ impl PeerConnection {
     #[doc(alias = "xpc_connection_cancel")]
     #[inline]
     pub fn cancel(&self) {
+        self.close();
         self.conn.cancel();
     }
 
@@ -175,14 +187,135 @@ impl PeerConnection {
     pub fn detach(mut self) {
         self.detached = true;
     }
+
+    /// Returns a [`Sender`] for this connection, which a handler can keep after it returns.
+    #[must_use]
+    #[inline]
+    pub fn sender(&self) -> Sender {
+        Sender {
+            conn: self.conn.clone(),
+            closed: self.closed.clone(),
+        }
+    }
+
+    #[inline]
+    fn close(&self) {
+        self.closed.set();
+    }
 }
 
 impl Drop for PeerConnection {
     #[inline]
     fn drop(&mut self) {
         if !self.detached {
-            self.conn.cancel();
+            self.cancel();
         }
+    }
+}
+
+/// A handle that sends on a connection without owning it.
+///
+/// Like [`tokio::sync::mpsc::Sender`](https://docs.rs/tokio/latest/tokio/sync/mpsc/struct.Sender.html),
+/// a `Sender` doesn't keep its connection open. Once the connection's [`PeerConnection`] is
+/// cancelled or dropped without being [detached](PeerConnection::detach), or the connection
+/// becomes invalid, [`send_message`](Self::send_message) returns an error. Dropping a `Sender`
+/// leaves the connection open.
+///
+/// Two senders are equal when they send on the same connection, so a set of senders can drop one
+/// from inside that connection's handler.
+///
+/// A `Sender` holds a reference to its connection object. One stored in state that the
+/// connection's own handler holds forms a reference cycle, which ends when the connection
+/// becomes invalid and libxpc releases the handler.
+///
+/// ```no_run
+/// use std::{collections::HashSet, sync::{Arc, Mutex}};
+///
+/// use xpc::{connection::{Listener, Sender}, error::ErrorKind};
+///
+/// let watchers = Arc::new(Mutex::new(HashSet::<Sender>::new()));
+/// let _listener = Listener::listen(c"com.example.counter", move |incoming| {
+///     let Ok(incoming) = incoming else { return };
+///     let watchers = Arc::clone(&watchers);
+///     incoming
+///         .activate(move |connection, message| match message {
+///             Ok(_) => _ = watchers.lock().unwrap().insert(connection.sender()),
+///             Err(e) if e.kind() == ErrorKind::ConnectionInvalid => {
+///                 watchers.lock().unwrap().remove(&connection.sender());
+///             }
+///             Err(_) => {}
+///         })
+///         .detach();
+/// });
+/// ```
+#[derive(Clone)]
+pub struct Sender {
+    conn: Retained<Connection>,
+    closed: ClosedFlag,
+}
+
+impl Sender {
+    /// Sends `dict`, as [`PeerConnection::send_message`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::ConnectionInvalid`] without sending once the connection is closed.
+    /// `Ok` means libxpc took the message, not that it arrived. The connection can still close
+    /// before it goes out.
+    #[doc(alias = "xpc_connection_send_message")]
+    #[inline]
+    pub fn send_message<T>(&self, dict: T) -> Result<(), Error>
+    where
+        T: AsRef<Dictionary>,
+    {
+        if self.closed.is_set() {
+            return Err(Error::connection_invalid());
+        }
+        self.conn.send_message(dict);
+        Ok(())
+    }
+
+    /// Sends `dict` and calls `handler` with the reply, as
+    /// [`PeerConnection::send_message_with_reply`] does.
+    #[doc(alias = "xpc_connection_send_message_with_reply")]
+    #[inline]
+    pub fn send_message_with_reply<T, F>(&self, dict: T, handler: F)
+    where
+        T: AsRef<Dictionary>,
+        F: FnOnce(Result<&Dictionary, Error>) + Send + 'static,
+    {
+        self.conn.send_message_with_reply(dict, handler);
+    }
+
+    /// Sends `dict` and blocks until the reply arrives, as
+    /// [`PeerConnection::send_message_with_reply_sync`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that kept the reply from arriving.
+    #[doc(alias = "xpc_connection_send_message_with_reply_sync")]
+    #[inline]
+    pub fn send_message_with_reply_sync<T>(&self, dict: T) -> Result<Retained<Dictionary>, Error>
+    where
+        T: AsRef<Dictionary>,
+    {
+        self.conn.send_message_with_reply_sync(dict)
+    }
+}
+
+impl PartialEq for Sender {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.conn.as_ptr() == other.conn.as_ptr()
+    }
+}
+
+impl Eq for Sender {}
+
+impl Hash for Sender {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.conn.as_ptr().hash(state);
     }
 }
 
@@ -299,6 +432,14 @@ fn incoming(event: Event<'_>) -> Option<Result<IncomingConnection, Error>> {
 impl fmt::Debug for PeerConnection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("PeerConnection")
+            .field(&self.conn.as_object())
+            .finish()
+    }
+}
+
+impl fmt::Debug for Sender {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Sender")
             .field(&self.conn.as_object())
             .finish()
     }

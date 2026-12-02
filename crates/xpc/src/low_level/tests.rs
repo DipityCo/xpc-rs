@@ -10,7 +10,9 @@ use std::{
     time::Duration,
 };
 
-use super::{Event, InactiveConnection, TakeOnce, anonymous_listener, connect_to, with_event};
+use super::{
+    ClosedFlag, Event, InactiveConnection, TakeOnce, anonymous_listener, connect_to, with_event,
+};
 use crate::{
     error::ErrorKind,
     message::{Dictionary, Int64},
@@ -345,4 +347,22 @@ fn a_reply_racing_a_send_answers_once() {
     assert!(forwards.try_recv().is_err(), "a request was answered twice");
     client.cancel();
     listener.cancel();
+}
+
+#[test]
+fn a_closed_flag_is_freed_with_its_last_handle() {
+    let flag = ClosedFlag::new();
+    // SAFETY: The pointer came from `Arc::into_raw`, and `ManuallyDrop` keeps this view from
+    // giving up the flag's strong count
+    let view = std::mem::ManuallyDrop::new(unsafe { Arc::from_raw(flag.0.as_ptr().cast_const()) });
+    let weak = Arc::downgrade(&view);
+
+    let copy = flag.clone();
+    assert_eq!(weak.strong_count(), 2);
+    copy.set();
+    assert!(flag.is_set());
+    drop(copy);
+    assert_eq!(weak.strong_count(), 1);
+    drop(flag);
+    assert!(weak.upgrade().is_none());
 }
