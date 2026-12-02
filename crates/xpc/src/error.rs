@@ -4,7 +4,8 @@ use std::{ffi::CStr, fmt, ptr};
 
 use libxpc_sys::{
     _xpc_dictionary_s, _xpc_error_connection_interrupted, _xpc_error_connection_invalid,
-    _xpc_error_key_description, _xpc_error_termination_imminent, xpc_dictionary_get_string,
+    _xpc_error_key_description, _xpc_error_peer_code_signing_requirement,
+    _xpc_error_termination_imminent, xpc_dictionary_get_string,
 };
 
 use crate::{
@@ -31,6 +32,10 @@ pub enum ErrorKind {
     /// The process is about to be terminated.
     #[doc(alias = "XPC_ERROR_TERMINATION_IMMINENT")]
     TerminationImminent,
+    /// The peer doesn't satisfy the connection's code-signing requirement. It arrives in place of
+    /// the peer's message or reply.
+    #[doc(alias = "XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT")]
+    PeerCodeSigningRequirement,
     /// An error without its own variant.
     Other,
 }
@@ -70,6 +75,8 @@ impl Error {
             ErrorKind::ConnectionInterrupted
         } else if self.is(&raw const _xpc_error_termination_imminent) {
             ErrorKind::TerminationImminent
+        } else if self.is(&raw const _xpc_error_peer_code_signing_requirement) {
+            ErrorKind::PeerCodeSigningRequirement
         } else {
             ErrorKind::Other
         }

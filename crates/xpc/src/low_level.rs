@@ -7,6 +7,7 @@
 use std::{
     cell::UnsafeCell,
     ffi::{CStr, c_void},
+    io,
     mem::ManuallyDrop,
     ptr::{self, NonNull},
     sync::{
@@ -16,10 +17,13 @@ use std::{
 };
 
 use libxpc_sys::{
-    XPC_CONNECTION_MACH_SERVICE_LISTENER, xpc_connection_activate, xpc_connection_cancel,
-    xpc_connection_create_mach_service, xpc_connection_send_message,
+    XPC_CONNECTION_MACH_SERVICE_LISTENER, XPC_CONNECTION_MACH_SERVICE_PRIVILEGED, au_asid_t, gid_t,
+    pid_t, uid_t, xpc_connection_activate, xpc_connection_cancel,
+    xpc_connection_create_mach_service, xpc_connection_get_asid, xpc_connection_get_egid,
+    xpc_connection_get_euid, xpc_connection_get_pid, xpc_connection_send_message,
     xpc_connection_send_message_with_reply, xpc_connection_send_message_with_reply_sync,
-    xpc_connection_set_event_handler, xpc_connection_t,
+    xpc_connection_set_event_handler, xpc_connection_set_peer_code_signing_requirement,
+    xpc_connection_t,
 };
 
 use crate::{
@@ -140,6 +144,46 @@ impl Connection {
         unsafe { xpc_connection_cancel(self.as_conn_ptr()) }
     }
 
+    /// Returns the PID of the remote peer.
+    ///
+    /// This corresponds to [`xpc_connection_get_pid`](libxpc_sys::xpc_connection_get_pid).
+    #[doc(alias = "xpc_connection_get_pid")]
+    #[inline]
+    pub(crate) fn pid(&self) -> pid_t {
+        // SAFETY: `self` is a live connection
+        unsafe { xpc_connection_get_pid(self.as_conn_ptr()) }
+    }
+
+    /// Returns the effective user ID of the remote peer.
+    ///
+    /// This corresponds to [`xpc_connection_get_euid`](libxpc_sys::xpc_connection_get_euid).
+    #[doc(alias = "xpc_connection_get_euid")]
+    #[inline]
+    pub(crate) fn euid(&self) -> uid_t {
+        // SAFETY: `self` is a live connection
+        unsafe { xpc_connection_get_euid(self.as_conn_ptr()) }
+    }
+
+    /// Returns the effective group ID of the remote peer.
+    ///
+    /// This corresponds to [`xpc_connection_get_egid`](libxpc_sys::xpc_connection_get_egid).
+    #[doc(alias = "xpc_connection_get_egid")]
+    #[inline]
+    pub(crate) fn egid(&self) -> gid_t {
+        // SAFETY: `self` is a live connection
+        unsafe { xpc_connection_get_egid(self.as_conn_ptr()) }
+    }
+
+    /// Returns the audit session ID of the remote peer.
+    ///
+    /// This corresponds to [`xpc_connection_get_asid`](libxpc_sys::xpc_connection_get_asid).
+    #[doc(alias = "xpc_connection_get_asid")]
+    #[inline]
+    pub(crate) fn asid(&self) -> au_asid_t {
+        // SAFETY: `self` is a live connection
+        unsafe { xpc_connection_get_asid(self.as_conn_ptr()) }
+    }
+
     #[inline]
     fn as_conn_ptr(&self) -> xpc_connection_t {
         self.as_ptr().cast()
@@ -256,6 +300,17 @@ impl InactiveConnection {
         Self::create_mach_service(name.as_ref(), 0)
     }
 
+    /// Creates a connection to the Mach service `name` in the system domain.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_create_mach_service`](libxpc_sys::xpc_connection_create_mach_service) with
+    /// [`XPC_CONNECTION_MACH_SERVICE_PRIVILEGED`](libxpc_sys::XPC_CONNECTION_MACH_SERVICE_PRIVILEGED).
+    #[doc(alias = "xpc_connection_create_mach_service")]
+    #[inline]
+    pub(crate) fn privileged_mach_service(name: &CStr) -> Self {
+        Self::create_mach_service(name, u64::from(XPC_CONNECTION_MACH_SERVICE_PRIVILEGED))
+    }
+
     /// Creates a listener on the Mach service `name`. The process's launchd plist must list `name`
     /// under `MachServices`.
     ///
@@ -272,6 +327,42 @@ impl InactiveConnection {
             name.as_ref(),
             u64::from(XPC_CONNECTION_MACH_SERVICE_LISTENER),
         )
+    }
+
+    #[inline]
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// Requires the peer to satisfy the code-signing `requirement`. On a listener, it applies to
+    /// every peer the listener accepts. libxpc treats a second call on one connection as a
+    /// programming error.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_set_peer_code_signing_requirement`](libxpc_sys::xpc_connection_set_peer_code_signing_requirement).
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`io::ErrorKind::InvalidInput`] error for a `requirement` libxpc can't parse.
+    /// The message carries libxpc's code, which is `EINVAL` on macOS 26 and a Security framework
+    /// status such as `errSecCSReqInvalid` (-67052) on macOS 15.
+    #[doc(alias = "xpc_connection_set_peer_code_signing_requirement")]
+    #[inline]
+    pub(crate) fn set_peer_requirement(&self, requirement: &CStr) -> io::Result<()> {
+        // SAFETY: `self` is a live connection, and libxpc copies the C string `requirement`
+        let code = unsafe {
+            xpc_connection_set_peer_code_signing_requirement(
+                self.conn.as_conn_ptr(),
+                requirement.as_ptr(),
+            )
+        };
+        match code {
+            0 => Ok(()),
+            code => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid code-signing requirement (libxpc returned {code})"),
+            )),
+        }
     }
 
     /// Sets `handler` and activates the connection. `handler` runs on XPC's queue for each event.

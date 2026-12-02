@@ -4,7 +4,7 @@ use libxpc_sys::{
 };
 
 use super::{Error, ErrorKind};
-use crate::object::Object;
+use crate::{message::Dictionary, object::Object};
 
 #[test]
 fn kind_and_message_come_from_the_global() {
@@ -25,6 +25,12 @@ fn kind_and_message_come_from_the_global() {
                 .cast(),
             ErrorKind::TerminationImminent,
         ),
+        (
+            (&raw const _xpc_error_peer_code_signing_requirement)
+                .cast_mut()
+                .cast(),
+            ErrorKind::PeerCodeSigningRequirement,
+        ),
     ] {
         let error = unsafe { Error::from_global(Object::from_ptr(global)) };
         assert_eq!(error.kind(), kind);
@@ -32,12 +38,13 @@ fn kind_and_message_come_from_the_global() {
     }
 }
 
+/// libxpc exports no error without a variant, so a leaked dictionary stands in for one.
 #[test]
 fn unnamed_errors_are_other() {
-    let global = (&raw const _xpc_error_peer_code_signing_requirement)
-        .cast_mut()
-        .cast();
-    let error = unsafe { Error::from_global(Object::from_ptr(global)) };
+    let dict: &'static Dictionary = Box::leak(Box::new(Dictionary::builder().build()));
+    let error = Error {
+        obj: dict.as_object(),
+    };
     assert_eq!(error.kind(), ErrorKind::Other);
 }
 
