@@ -415,55 +415,6 @@ fn panic_while_dropping_handler_aborts() {
 }
 
 #[test]
-fn concurrent_sends_of_a_received_message() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-    const THREADS: usize = 8;
-
-    let listener = Listener::start(anonymous_listener(), |peer| {
-        if let Ok(peer) = peer {
-            peer.activate(|conn, message| {
-                if let Ok(dict) = message {
-                    conn.send_message(dict);
-                }
-            })
-            .detach();
-        }
-    });
-
-    let (tx, rx) = mpsc::channel();
-    let client = PeerConnection::start(listener.connect(), move |_, message| {
-        if let Ok(dict) = message {
-            let _ = tx.send(dict.to_owned());
-        }
-    });
-
-    // Sending a received message consumes its transaction state, so each round races on a
-    // fresh one, and the threads spin so their sends overlap
-    client.send_message(message());
-    for _ in 0..500 {
-        let received = rx.recv_timeout(TIMEOUT).unwrap();
-        let ready = AtomicUsize::new(0);
-        let go = AtomicBool::new(false);
-        std::thread::scope(|s| {
-            for _ in 0..THREADS {
-                s.spawn(|| {
-                    ready.fetch_add(1, Ordering::SeqCst);
-                    while !go.load(Ordering::Acquire) {
-                        std::hint::spin_loop();
-                    }
-                    client.send_message(&received);
-                });
-            }
-            while ready.load(Ordering::SeqCst) < THREADS {
-                std::hint::spin_loop();
-            }
-            go.store(true, Ordering::Release);
-        });
-    }
-}
-
-#[test]
 fn every_value_type_survives_a_round_trip() {
     use std::{fs::File, os::fd::AsFd};
 

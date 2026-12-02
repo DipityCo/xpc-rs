@@ -77,26 +77,38 @@ macro_rules! scalar {
 scalar!(
     /// An XPC boolean.
     #[doc(alias = "XPC_TYPE_BOOL")]
-    Bool, bool, "bool",
-    xpc_bool_create = "xpc_bool_create", xpc_bool_get_value = "xpc_bool_get_value"
+    Bool,
+    bool,
+    "bool",
+    xpc_bool_create = "xpc_bool_create",
+    xpc_bool_get_value = "xpc_bool_get_value"
 );
 scalar!(
     /// An XPC signed 64-bit integer.
     #[doc(alias = "XPC_TYPE_INT64")]
-    Int64, i64, "int64",
-    xpc_int64_create = "xpc_int64_create", xpc_int64_get_value = "xpc_int64_get_value"
+    Int64,
+    i64,
+    "int64",
+    xpc_int64_create = "xpc_int64_create",
+    xpc_int64_get_value = "xpc_int64_get_value"
 );
 scalar!(
     /// An XPC unsigned 64-bit integer.
     #[doc(alias = "XPC_TYPE_UINT64")]
-    Uint64, u64, "uint64",
-    xpc_uint64_create = "xpc_uint64_create", xpc_uint64_get_value = "xpc_uint64_get_value"
+    Uint64,
+    u64,
+    "uint64",
+    xpc_uint64_create = "xpc_uint64_create",
+    xpc_uint64_get_value = "xpc_uint64_get_value"
 );
 scalar!(
     /// An XPC double.
     #[doc(alias = "XPC_TYPE_DOUBLE")]
-    Double, f64, "double",
-    xpc_double_create = "xpc_double_create", xpc_double_get_value = "xpc_double_get_value"
+    Double,
+    f64,
+    "double",
+    xpc_double_create = "xpc_double_create",
+    xpc_double_get_value = "xpc_double_get_value"
 );
 
 #[cfg(test)]
