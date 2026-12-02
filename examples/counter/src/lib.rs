@@ -4,7 +4,7 @@
 //!
 //! | `OP` | Request keys | Reply keys |
 //! |---|---|---|
-//! | `incr` | [`NAME`], [`BY`] | [`VALUE`], the new value |
+//! | `incr` | [`NAME`], and [`BY`] or 1 | [`VALUE`], the new value |
 //! | `get` | [`NAME`] | [`VALUE`], or [`ERROR`] for an unknown counter |
 //! | `watch` | none | none |
 //!

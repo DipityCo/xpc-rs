@@ -64,7 +64,7 @@ impl State {
                 let value = {
                     let mut counts = self.counts.lock().unwrap();
                     let count = counts.entry(name.to_owned()).or_default();
-                    *count = count.saturating_add(request.get_int64(BY));
+                    *count = count.saturating_add(request.get_int64(BY).unwrap_or(1));
                     *count
                 };
                 reply.insert_int64(VALUE, value).send();

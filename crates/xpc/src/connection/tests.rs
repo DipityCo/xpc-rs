@@ -157,7 +157,7 @@ fn request_and_reply() {
     });
     let reply = reply_rx.recv_timeout(TIMEOUT).unwrap().unwrap();
     assert_eq!(echoed_hello(&reply), Some(b"hi".to_vec()));
-    assert!(!reply.get_bool(c"again"));
+    assert_eq!(reply.get_bool(c"again"), Some(false));
 
     let reply = client.send_message_with_reply_sync(message()).unwrap();
     assert_eq!(echoed_hello(&reply), Some(b"hi".to_vec()));

@@ -9,7 +9,8 @@
 //!     .build();
 //!
 //! assert_eq!(message.get_string(c"command"), Some(c"resize"));
-//! assert_eq!(message.get_int64(c"width"), 800);
+//! assert_eq!(message.get_int64(c"width"), Some(800));
+//! assert_eq!(message.get_int64(c"height"), None);
 //! assert!(matches!(message.get(c"width"), Some(MessageRef::Int64(w)) if w.value() == 800));
 //! ```
 //!
@@ -33,7 +34,7 @@
 //!     .build();
 //!
 //! assert_eq!(message.get_string(c"name"), Some(c"worker-7"));
-//! assert!(message.get_bool(c"worker-7-ready"));
+//! assert_eq!(message.get_bool(c"worker-7-ready"), Some(true));
 //! # Ok(())
 //! # }
 //! ```

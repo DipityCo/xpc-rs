@@ -43,24 +43,66 @@ fn typed_inserts_and_getters() {
         .insert_uuid(c"uuid", &[9; 16])
         .build();
 
-    assert!(dict.get_bool(c"bool"));
-    assert_eq!(dict.get_int64(c"int64"), -3);
-    assert_eq!(dict.get_uint64(c"uint64"), u64::MAX);
-    assert_eq!(dict.get_double(c"double").to_bits(), 2.5_f64.to_bits());
-    assert_eq!(dict.get_date(c"date"), -5);
+    assert_eq!(dict.get_bool(c"bool"), Some(true));
+    assert_eq!(dict.get_int64(c"int64"), Some(-3));
+    assert_eq!(dict.get_uint64(c"uint64"), Some(u64::MAX));
+    assert_eq!(dict.get_double(c"double"), Some(2.5));
+    assert_eq!(dict.get_date(c"date"), Some(-5));
     assert_eq!(dict.get_string(c"string"), Some(c"s"));
-    assert_eq!(dict.get_data(c"data"), b"d");
-    assert_eq!(dict.get_data(c"empty"), b"");
+    assert_eq!(dict.get_data(c"data"), Some(&b"d"[..]));
+    assert_eq!(dict.get_data(c"empty"), Some(&b""[..]));
     assert_eq!(dict.get_uuid(c"uuid"), Some(&[9; 16]));
 
-    assert!(!dict.get_bool(c"missing"));
-    assert_eq!(dict.get_int64(c"string"), 0);
-    assert_eq!(dict.get_uint64(c"missing"), 0);
-    assert!(dict.get_double(c"int64").is_nan());
-    assert_eq!(dict.get_date(c"missing"), 0);
+    assert_eq!(dict.get_bool(c"missing"), None);
+    assert_eq!(dict.get_int64(c"string"), None);
+    assert_eq!(dict.get_uint64(c"missing"), None);
+    assert_eq!(dict.get_double(c"int64"), None);
+    assert_eq!(dict.get_date(c"missing"), None);
     assert_eq!(dict.get_string(c"data"), None);
-    assert_eq!(dict.get_data(c"missing"), b"");
+    assert_eq!(dict.get_data(c"missing"), None);
     assert_eq!(dict.get_uuid(c"string"), None);
+}
+
+#[test]
+fn stored_defaults_differ_from_missing_values() {
+    let dict = Dictionary::builder()
+        .insert_bool(c"bool", false)
+        .insert_int64(c"int64", 0)
+        .insert_date(c"date", 0)
+        .insert_double(c"nan", f64::NAN)
+        .build();
+    assert_eq!(dict.get_bool(c"bool"), Some(false));
+    assert!(dict.get_double(c"nan").is_some_and(f64::is_nan));
+    assert_eq!(dict.get_int64(c"int64"), Some(0));
+    assert_eq!(dict.get_date(c"date"), Some(0));
+}
+
+#[test]
+fn nested_values_and_file_descriptors() {
+    use std::{fs::File, os::fd::AsFd};
+
+    use crate::message::{Array, Fd};
+
+    let file = File::open("/dev/null").unwrap();
+    let inner = Dictionary::builder().insert_int64(c"n", 1).build();
+    let list = Array::builder().push_int64(2).build();
+    let dict = Dictionary::builder()
+        .insert(c"inner", &inner)
+        .insert(c"list", &list)
+        .insert(c"fd", Fd::new(file.as_fd()).unwrap())
+        .build();
+
+    let inner = dict.get_dictionary(c"inner").unwrap();
+    assert_eq!(inner.get_int64(c"n"), Some(1));
+    assert_eq!(dict.get_array(c"list").unwrap().get_int64(0), Some(2));
+    assert!(dict.get_fd(c"fd").unwrap().dup().is_ok());
+
+    assert!(dict.get_dictionary(c"list").is_none());
+    assert!(dict.get_array(c"missing").is_none());
+    assert!(dict.get_fd(c"inner").is_none());
+    assert!(dict.get_dictionary(c"missing").is_none());
+    assert!(dict.get_array(c"inner").is_none());
+    assert!(dict.get_fd(c"missing").is_none());
 }
 
 #[test]
@@ -83,7 +125,7 @@ fn copies_are_independent() {
     let dict = Dictionary::builder().insert_int64(c"n", 1).build();
     let copy = dict.copy();
     assert_ne!(copy.as_ptr(), dict.as_ptr());
-    assert_eq!(copy.get_int64(c"n"), 1);
+    assert_eq!(copy.get_int64(c"n"), Some(1));
 }
 
 #[cfg(debug_assertions)]
