@@ -11,11 +11,13 @@ use std::{
 };
 
 use super::{
-    ClosedFlag, Event, InactiveConnection, TakeOnce, anonymous_listener, connect_to, with_event,
+    ClosedFlag, Connection, Event, InactiveConnection, TakeOnce, anonymous_listener, connect_to,
+    with_event,
 };
 use crate::{
     error::ErrorKind,
     message::{Dictionary, Int64},
+    tests::{in_child, run_in_child},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -193,6 +195,21 @@ fn a_blocking_send_rejects_a_received_message() {
         panic.downcast_ref::<&str>(),
         Some(&"a blocking send takes a copy of a received message")
     );
+}
+
+#[test]
+fn a_panic_while_making_a_handler_unwinds() {
+    if in_child() {
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            anonymous_listener()
+                .activate_with(|_| -> fn(&Connection, Event<'_>) { panic!("no handler") })
+        }))
+        .unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"no handler"));
+        return;
+    }
+    // libxpc traps if the inactive connection is released without being activated first
+    assert!(run_in_child("low_level::tests::a_panic_while_making_a_handler_unwinds").success());
 }
 
 #[test]
