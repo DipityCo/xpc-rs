@@ -220,10 +220,12 @@ impl Drop for PeerConnection {
 /// A handle that sends on a connection without owning it.
 ///
 /// Like [`tokio::sync::mpsc::Sender`](https://docs.rs/tokio/latest/tokio/sync/mpsc/struct.Sender.html),
-/// a `Sender` doesn't keep its connection open. Once the connection's [`PeerConnection`] is
-/// cancelled or dropped without being [detached](PeerConnection::detach), or the connection
-/// becomes invalid, [`send_message`](Self::send_message) returns an error. Dropping a `Sender`
-/// leaves the connection open.
+/// a `Sender` doesn't keep its connection open. The connection closes once its [`PeerConnection`]
+/// is cancelled or dropped without being [detached](PeerConnection::detach), or once it becomes
+/// invalid. After that, [`send_message`](Self::send_message) returns
+/// [`ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid) without sending. The reply
+/// variants still send, and get `ConnectionInvalid` as their reply. Dropping a `Sender` leaves the
+/// connection open.
 ///
 /// Two senders are equal when they send on the same connection, so a set of senders can drop one
 /// from inside that connection's handler.
@@ -266,6 +268,11 @@ impl Sender {
     /// Returns [`ErrorKind::ConnectionInvalid`] without sending once the connection is closed.
     /// `Ok` means libxpc took the message, not that it arrived. The connection can still close
     /// before it goes out.
+    ///
+    /// # Aborts
+    ///
+    /// Aborts the process if `dict` is a request received on another connection that still awaits
+    /// its reply.
     #[doc(alias = "xpc_connection_send_message")]
     #[inline]
     pub fn send_message<T>(&self, dict: T) -> Result<(), Error>
@@ -280,7 +287,13 @@ impl Sender {
     }
 
     /// Sends `dict` and calls `handler` with the reply, as
-    /// [`PeerConnection::send_message_with_reply`] does.
+    /// [`PeerConnection::send_message_with_reply`] does. Once the connection is closed, `handler`
+    /// gets [`ErrorKind::ConnectionInvalid`].
+    ///
+    /// # Aborts
+    ///
+    /// Aborts the process if `handler` panics, or if `dict` is a request received on another
+    /// connection that still awaits its reply.
     #[doc(alias = "xpc_connection_send_message_with_reply")]
     #[inline]
     pub fn send_message_with_reply<T, F>(&self, dict: T, handler: F)
