@@ -15,10 +15,12 @@ fn missing_mach_services_report_invalid() {
     client.send_message(Dictionary::builder().build());
     let error = block_on(client.next()).unwrap().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
+    assert!(block_on(client.next()).is_none());
 
     let mut service = Listener::listen(MISSING);
     let error = block_on(service.next()).unwrap().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
+    assert!(block_on(service.next()).is_none());
 }
 
 #[test]

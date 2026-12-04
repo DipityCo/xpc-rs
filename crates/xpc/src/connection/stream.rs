@@ -63,8 +63,15 @@ type Item = Result<Retained<Dictionary>, Error>;
 
 /// An XPC connection as an async stream of messages.
 ///
-/// It yields the messages the other side sends and ends once the connection is invalid. Replies go
-/// to the [`Reply`] of their request. Dropping it cancels the connection.
+/// It yields each message the other side sends, or an error. Replies go to the [`Reply`] of their
+/// request. Dropping it cancels the connection.
+///
+/// An [`ErrorKind::ConnectionInterrupted`](crate::error::ErrorKind::ConnectionInterrupted) means
+/// the other side went away, but the stream stays open. The next send can reach a relaunched
+/// service, or fail. An
+/// [`ErrorKind::ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid) is always the last
+/// item, and the stream ends after it. A loop on `Some(item)` rather than `Some(Ok(item))` keeps
+/// reading past an interruption.
 #[derive(Debug)]
 pub struct PeerConnection {
     connection: connection::PeerConnection,
@@ -110,7 +117,10 @@ pub struct Reply {
 
 /// A listener on a Mach service, as an async stream of peer connections.
 ///
-/// Dropping it stops listening.
+/// It yields each client that connects, or an error from the listener itself. An
+/// [`ErrorKind::ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid) is always the last
+/// item, for example when the process's launchd plist doesn't list the name, and the stream ends
+/// after it. Dropping it stops listening.
 #[derive(Debug)]
 pub struct Listener {
     _listener: connection::Listener,
