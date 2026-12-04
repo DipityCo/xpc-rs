@@ -427,3 +427,40 @@ fn a_closed_flag_is_freed_with_its_last_handle() {
     drop(flag);
     assert!(weak.upgrade().is_none());
 }
+
+#[test]
+fn a_suspended_connection_holds_events_but_still_sends() {
+    let listener = anonymous_listener().activate(|_, event| {
+        if let Event::Peer(peer) = event {
+            let _ = peer.activate(|conn, event| {
+                if let Event::Message(message) = event {
+                    match message.create_reply() {
+                        Some(reply) => reply.send(),
+                        None => conn.send_message(message),
+                    }
+                }
+            });
+        }
+    });
+    let (events, received) = mpsc::channel();
+    let client = connect_to(&listener).activate(move |_, event| {
+        if let Event::Message(_) = event {
+            let _ = events.send(());
+        }
+    });
+    client.send_message(Dictionary::builder().build());
+    received.recv_timeout(TIMEOUT).unwrap();
+
+    client.suspend();
+    // The echo goes out and comes back, but its event waits for `resume`
+    client.send_message(Dictionary::builder().build());
+    let (reply_tx, reply_rx) = mpsc::channel();
+    client.send_message_with_reply(Dictionary::builder().build(), move |reply| {
+        let _ = reply_tx.send(reply.is_ok());
+    });
+    assert!(reply_rx.recv_timeout(TIMEOUT).unwrap());
+    assert!(received.recv_timeout(Duration::from_millis(200)).is_err());
+
+    client.resume();
+    received.recv_timeout(TIMEOUT).unwrap();
+}

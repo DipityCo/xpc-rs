@@ -1,12 +1,54 @@
+use std::{
+    sync::{Arc, atomic::Ordering::SeqCst},
+    thread,
+    time::{Duration, Instant},
+};
+
 use futures::{StreamExt, executor::block_on};
 
-use super::{Barrier, Listener, PeerConnection, Reply, forward};
+use super::{Barrier, Flow, Listener, PeerConnection, RESUME_AT, Reply, SUSPEND_AT, forward};
 use crate::{
     connection,
     error::ErrorKind,
     low_level::anonymous_listener,
     message::{Data, Dictionary, MessageRef},
 };
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Waits until `flow` suspends its connection, then checks that it stays at its limit.
+fn assert_suspended(flow: &Flow) {
+    wait_until(|| flow.suspended.load(SeqCst));
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(flow.queued.load(SeqCst), SUSPEND_AT);
+}
+
+/// Waits until `cond` holds.
+fn wait_until(cond: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !cond() {
+        assert!(start.elapsed() < TIMEOUT, "timed out waiting");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Connects `count` clients to `service`, each sending one message so it reaches the listener.
+fn connect_clients(service: &Listener, count: usize) -> Vec<PeerConnection> {
+    (0..count)
+        .map(|_| {
+            let client = PeerConnection::start(service.inner.connect());
+            flood(&client, 1);
+            client
+        })
+        .collect()
+}
+
+/// Floods the peer of `client` with `count` numbered messages.
+fn flood(client: &PeerConnection, count: i64) {
+    for n in 0..count {
+        client.send_message(Dictionary::builder().insert_int64(c"n", n).build());
+    }
+}
 
 const MISSING: &std::ffi::CStr = c"com.example.xpc-rs.missing";
 
@@ -97,7 +139,8 @@ fn stream_peers_report_the_process_on_the_other_side() {
 #[test]
 fn a_stream_service_that_fails_the_requirement_is_refused() {
     let mut service = Listener::start(anonymous_listener());
-    let (handler, messages) = forward();
+    let flow = Arc::default();
+    let (handler, messages) = forward(Arc::clone(&flow));
     let mut client = PeerConnection {
         connection: connection::PeerConnection::start_requiring(
             service.inner.connect(),
@@ -106,6 +149,7 @@ fn a_stream_service_that_fails_the_requirement_is_refused() {
         )
         .unwrap(),
         messages,
+        flow,
     };
     let reply = client.send_message_with_reply(Dictionary::builder().build());
 
@@ -289,4 +333,107 @@ fn an_anonymous_stream_listener_serves_clients_through_its_endpoint() {
         reply.get(c"echo"),
         Some(MessageRef::Dictionary(_))
     ));
+}
+
+#[test]
+fn a_stream_that_falls_behind_suspends_until_it_catches_up() {
+    const COUNT: i64 = 1000;
+    let mut service = Listener::start(anonymous_listener());
+    let client = PeerConnection::start(service.inner.connect());
+    flood(&client, COUNT);
+
+    let mut peer = block_on(service.next()).unwrap().unwrap();
+    assert_suspended(&peer.flow);
+
+    for _ in RESUME_AT..SUSPEND_AT {
+        block_on(peer.next()).unwrap().unwrap();
+    }
+
+    let rest: Vec<_> = block_on(
+        peer.by_ref()
+            .take(usize::try_from(COUNT).unwrap() - (SUSPEND_AT - RESUME_AT))
+            .map(|message| message.unwrap().get_int64(c"n"))
+            .collect(),
+    );
+    let first = i64::try_from(SUSPEND_AT - RESUME_AT).unwrap();
+    assert!(rest.iter().copied().eq((first..COUNT).map(Some)));
+}
+
+#[test]
+fn a_suspended_stream_drops_cleanly() {
+    let mut service = Listener::start(anonymous_listener());
+    let client = PeerConnection::start(service.inner.connect());
+    flood(&client, 1000);
+    let peer = block_on(service.next()).unwrap().unwrap();
+    assert_suspended(&peer.flow);
+
+    // libxpc traps if the last reference to a suspended connection is released
+    drop(peer);
+    flood(&client, 10);
+    drop(client);
+
+    let clients = connect_clients(&service, 200);
+    assert_suspended(&service.flow);
+    drop(service);
+    drop(clients);
+}
+
+#[test]
+fn a_listener_that_falls_behind_holds_back_new_clients() {
+    const COUNT: usize = 200;
+    let mut service = Listener::start(anonymous_listener());
+    let clients = connect_clients(&service, COUNT);
+    assert_suspended(&service.flow);
+
+    let peers: Vec<_> = block_on(service.by_ref().take(COUNT).collect());
+    assert!(peers.iter().all(Result::is_ok));
+    assert!(!service.flow.suspended.load(SeqCst));
+    drop(clients);
+}
+
+#[test]
+fn a_pending_reply_keeps_a_stream_that_falls_behind_live() {
+    let mut service = Listener::start(anonymous_listener());
+    let mut client = PeerConnection::start(service.inner.connect());
+    flood(&client, 1000);
+    let peer = block_on(service.next()).unwrap().unwrap();
+    assert_suspended(&peer.flow);
+
+    // libxpc holds a failed reply's error while the connection is suspended, so the reply resumes it
+    let reply = peer
+        .sender()
+        .send_message_with_reply(Dictionary::builder().build());
+    assert!(!peer.flow.suspended.load(SeqCst));
+    wait_until(|| peer.flow.queued.load(SeqCst) > SUSPEND_AT);
+
+    // Dropping the request unanswered fails the reply as interrupted. Dropping the client instead
+    // races its cancel, which fails the reply as invalid, against the release of the queued request.
+    drop(block_on(client.next()).unwrap().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || tx.send(block_on(reply).map(drop).map_err(|e| e.kind())));
+    assert_eq!(
+        rx.recv_timeout(TIMEOUT).unwrap(),
+        Err(ErrorKind::ConnectionInterrupted)
+    );
+    assert_eq!(peer.flow.pending.load(SeqCst), 0);
+}
+
+#[test]
+fn a_pending_barrier_keeps_a_stream_that_falls_behind_live() {
+    let mut service = Listener::start(anonymous_listener());
+    let client = PeerConnection::start(service.inner.connect());
+    flood(&client, 1000);
+    let peer = block_on(service.next()).unwrap().unwrap();
+    assert_suspended(&peer.flow);
+
+    // libxpc holds a barrier while the connection is suspended, so the barrier resumes it
+    let barrier = peer.sender().send_barrier();
+    assert!(!peer.flow.suspended.load(SeqCst));
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        block_on(barrier);
+        tx.send(())
+    });
+    rx.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(peer.flow.pending.load(SeqCst), 0);
 }
