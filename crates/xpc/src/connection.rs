@@ -235,6 +235,8 @@ impl Drop for PeerConnection {
 /// connection's own handler holds forms a reference cycle, which ends when the connection
 /// becomes invalid and libxpc releases the handler.
 ///
+/// # Examples
+///
 /// ```no_run
 /// use std::{collections::HashSet, sync::{Arc, Mutex}};
 ///
@@ -359,6 +361,26 @@ impl Listener {
     /// # Aborts
     ///
     /// Aborts the process if `handler` panics.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use xpc::connection::Listener;
+    ///
+    /// let _listener = Listener::listen(c"com.example.echo", |incoming| {
+    ///     let Ok(incoming) = incoming else { return };
+    ///     incoming
+    ///         .activate(|connection, message| {
+    ///             if let Ok(message) = message {
+    ///                 connection.send_message(message);
+    ///             }
+    ///         })
+    ///         .detach();
+    /// });
+    /// loop {
+    ///     std::thread::park();
+    /// }
+    /// ```
     #[doc(alias = "xpc_connection_create_mach_service")]
     #[inline]
     pub fn listen<T, F>(name: T, handler: F) -> Self
