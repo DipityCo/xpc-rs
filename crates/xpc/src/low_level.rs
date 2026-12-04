@@ -382,9 +382,13 @@ impl Connection {
 
     fn set_event_handler<F>(&self, handler: F)
     where
-        F: Fn(&Object) + Send + Sync + 'static,
+        F: FnMut(&Object) + Send + 'static,
     {
-        with_stack_block(handler, |block| {
+        let handler = Serial::new(handler);
+        // SAFETY: libxpc never runs a connection's event handler concurrently with itself, even on
+        // a concurrent target queue, and dispatch orders each run after the one before
+        let call = move |event: &Object| unsafe { handler.call(event) };
+        with_stack_block(call, |block| {
             // SAFETY: `self` is a live connection, and libxpc copies the block
             unsafe { xpc_connection_set_event_handler(self.as_conn_ptr(), block) }
         });
@@ -483,7 +487,8 @@ impl InactiveConnection {
         Ok(self)
     }
 
-    /// Sets `handler` and activates the connection. `handler` runs on XPC's queue for each event.
+    /// Sets `handler` and activates the connection. `handler` runs on XPC's queue for each event,
+    /// one event at a time.
     ///
     /// This corresponds to
     /// [`xpc_connection_set_event_handler`](libxpc_sys::xpc_connection_set_event_handler) and
@@ -496,7 +501,7 @@ impl InactiveConnection {
     #[inline]
     pub(crate) fn activate<F>(self, handler: F) -> Retained<Connection>
     where
-        F: Fn(&Connection, Event<'_>) + Send + Sync + 'static,
+        F: FnMut(&Connection, Event<'_>) + Send + 'static,
     {
         self.activate_with(|_| handler)
     }
@@ -515,10 +520,10 @@ impl InactiveConnection {
     pub(crate) fn activate_with<M, F>(self, make_handler: M) -> Retained<Connection>
     where
         M: FnOnce(Retained<Connection>) -> F,
-        F: Fn(&Connection, Event<'_>) + Send + Sync + 'static,
+        F: FnMut(&Connection, Event<'_>) + Send + 'static,
     {
         // A panic here still drops `self`, which activates the connection before its last release
-        let handler = make_handler(self.conn.clone());
+        let mut handler = make_handler(self.conn.clone());
         let this = ManuallyDrop::new(self);
         // SAFETY: `this` is never dropped, so `conn` moves out exactly once
         let conn = unsafe { ptr::read(&raw const this.conn) };
@@ -589,7 +594,7 @@ impl InactiveListener {
     #[inline]
     pub(crate) fn activate<F>(self, handler: F) -> ListenerConnection
     where
-        F: Fn(&Connection, Event<'_>) + Send + Sync + 'static,
+        F: FnMut(&Connection, Event<'_>) + Send + 'static,
     {
         ListenerConnection(self.0.activate(handler))
     }
@@ -657,6 +662,41 @@ impl Event<'_> {
 fn with_event(object: &Object, f: impl FnOnce(Event<'_>)) {
     if let Some(event) = Event::from_object(object) {
         f(event);
+    }
+}
+
+/// Lets an event handler block run a `FnMut`. Debug builds panic if two calls overlap, which
+/// aborts the process.
+struct Serial<F> {
+    handler: UnsafeCell<F>,
+    #[cfg(debug_assertions)]
+    running: AtomicBool,
+}
+
+impl<F: FnMut(&Object)> Serial<F> {
+    #[inline]
+    fn new(handler: F) -> Self {
+        Self {
+            handler: UnsafeCell::new(handler),
+            #[cfg(debug_assertions)]
+            running: AtomicBool::new(false),
+        }
+    }
+
+    /// # Safety
+    ///
+    /// No other call may run at the same time.
+    #[inline]
+    unsafe fn call(&self, event: &Object) {
+        #[cfg(debug_assertions)]
+        assert!(
+            !self.running.swap(true, Ordering::Acquire),
+            "an event handler ran while another call to it was running"
+        );
+        // SAFETY: The caller guarantees this is the only access
+        unsafe { (*self.handler.get())(event) };
+        #[cfg(debug_assertions)]
+        self.running.store(false, Ordering::Release);
     }
 }
 

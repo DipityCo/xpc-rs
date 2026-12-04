@@ -51,7 +51,7 @@ pub struct PeerConnection {
 
 impl PeerConnection {
     /// Connects to the Mach service `name`, calling `handler` on XPC's queue for each message or
-    /// error.
+    /// error. `handler` runs one event at a time.
     ///
     /// It never fails, and returns before libxpc looks up `name`. If no service has that name,
     /// `handler` gets [`ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid) soon after,
@@ -91,7 +91,7 @@ impl PeerConnection {
     pub fn connect<T, F>(name: T, handler: F) -> Self
     where
         T: AsRef<CStr>,
-        F: Fn(&PeerConnection, Result<&Dictionary, Error>) + Send + Sync + 'static,
+        F: FnMut(&PeerConnection, Result<&Dictionary, Error>) + Send + 'static,
     {
         Self::start(InactiveConnection::mach_service(name), handler)
     }
@@ -137,13 +137,13 @@ impl PeerConnection {
         handler: F,
     ) -> io::Result<Self>
     where
-        F: Fn(&PeerConnection, Result<&Dictionary, Error>) + Send + Sync + 'static,
+        F: FnMut(&PeerConnection, Result<&Dictionary, Error>) + Send + 'static,
     {
         Ok(Self::start(inactive.require(requirement)?, handler))
     }
 
     /// Connects to the listener behind `endpoint`, calling `handler` on XPC's queue for each
-    /// message or error. Each call makes a new connection.
+    /// message or error. `handler` runs one event at a time. Each call makes a new connection.
     ///
     /// This corresponds to
     /// [`xpc_connection_create_from_endpoint`](libxpc_sys::xpc_connection_create_from_endpoint).
@@ -155,14 +155,14 @@ impl PeerConnection {
     #[inline]
     pub fn connect_endpoint<F>(endpoint: &Endpoint, handler: F) -> Self
     where
-        F: Fn(&PeerConnection, Result<&Dictionary, Error>) + Send + Sync + 'static,
+        F: FnMut(&PeerConnection, Result<&Dictionary, Error>) + Send + 'static,
     {
         Self::start(InactiveConnection::from_endpoint(endpoint), handler)
     }
 
-    pub(crate) fn start<F>(inactive: InactiveConnection, handler: F) -> Self
+    pub(crate) fn start<F>(inactive: InactiveConnection, mut handler: F) -> Self
     where
-        F: Fn(&PeerConnection, Result<&Dictionary, Error>) + Send + Sync + 'static,
+        F: FnMut(&PeerConnection, Result<&Dictionary, Error>) + Send + 'static,
     {
         let closed = ClosedFlag::new();
         let conn = inactive.activate_with(|conn| {
@@ -570,7 +570,9 @@ pub struct Listener {
 
 impl Listener {
     /// Listens on the Mach service `name`, calling `handler` on XPC's queue for each connecting
-    /// client or error. The process's launchd plist must list `name` under `MachServices`.
+    /// client or error. `handler` runs one event at a time, though the handlers of the clients it
+    /// accepts run in parallel with it and with each other. The process's launchd plist must list
+    /// `name` under `MachServices`.
     ///
     /// It never fails. If the plist doesn't list `name`, `handler` gets
     /// [`ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid) at once.
@@ -613,7 +615,7 @@ impl Listener {
     pub fn listen<T, F>(name: T, handler: F) -> Self
     where
         T: AsRef<CStr>,
-        F: Fn(Result<IncomingConnection, Error>) + Send + Sync + 'static,
+        F: FnMut(Result<IncomingConnection, Error>) + Send + 'static,
     {
         Self::start(InactiveListener::mach_service(name), handler)
     }
@@ -656,14 +658,15 @@ impl Listener {
         handler: F,
     ) -> io::Result<Self>
     where
-        F: Fn(Result<IncomingConnection, Error>) + Send + Sync + 'static,
+        F: FnMut(Result<IncomingConnection, Error>) + Send + 'static,
     {
         Ok(Self::start(inactive.require(requirement)?, handler))
     }
 
     /// Listens without a name, calling `handler` on XPC's queue for each connecting client or
-    /// error. Clients connect through the listener's [`endpoint`](Self::endpoint), which a
-    /// message can carry to another process.
+    /// error. `handler` runs one event at a time, though the handlers of the clients it accepts run
+    /// in parallel with it and with each other. Clients connect through the listener's
+    /// [`endpoint`](Self::endpoint), which a message can carry to another process.
     ///
     /// Dropping the listener interrupts the connections it accepted, and their handlers get
     /// [`ErrorKind::ConnectionInterrupted`]. A request on one of them afterwards, or on a new
@@ -705,7 +708,7 @@ impl Listener {
     #[inline]
     pub fn anonymous<F>(handler: F) -> Self
     where
-        F: Fn(Result<IncomingConnection, Error>) + Send + Sync + 'static,
+        F: FnMut(Result<IncomingConnection, Error>) + Send + 'static,
     {
         Self::start(InactiveListener::anonymous(), handler)
     }
@@ -721,11 +724,11 @@ impl Listener {
         self.conn.endpoint()
     }
 
-    pub(crate) fn start<F>(inactive: InactiveListener, handler: F) -> Self
+    pub(crate) fn start<F>(inactive: InactiveListener, mut handler: F) -> Self
     where
-        F: Fn(Result<IncomingConnection, Error>) + Send + Sync + 'static,
+        F: FnMut(Result<IncomingConnection, Error>) + Send + 'static,
     {
-        let conn = inactive.activate(move |_, event| on_incoming(event, &handler));
+        let conn = inactive.activate(move |_, event| on_incoming(event, &mut handler));
         Self { conn }
     }
 }
@@ -746,7 +749,8 @@ pub struct IncomingConnection {
 }
 
 impl IncomingConnection {
-    /// Accepts the client, calling `handler` on XPC's queue for each message or error.
+    /// Accepts the client, calling `handler` on XPC's queue for each message or error. `handler`
+    /// runs one event at a time, in parallel with other clients' handlers.
     ///
     /// The returned [`PeerConnection`] owns the client's connection, and dropping it cancels the
     /// client. A listener's handler usually returns long before the client is done, so keep the
@@ -766,7 +770,7 @@ impl IncomingConnection {
     #[inline]
     pub fn activate<F>(self, handler: F) -> PeerConnection
     where
-        F: Fn(&PeerConnection, Result<&Dictionary, Error>) + Send + Sync + 'static,
+        F: FnMut(&PeerConnection, Result<&Dictionary, Error>) + Send + 'static,
     {
         PeerConnection::start(self.inactive, handler)
     }
@@ -914,7 +918,7 @@ impl<'a> PeerConnectionBuilder<'a> {
     #[inline]
     pub fn connect<F>(self, handler: F) -> io::Result<PeerConnection>
     where
-        F: Fn(&PeerConnection, Result<&Dictionary, Error>) + Send + Sync + 'static,
+        F: FnMut(&PeerConnection, Result<&Dictionary, Error>) + Send + 'static,
     {
         let inactive = if self.privileged {
             InactiveConnection::privileged_mach_service(self.name)
@@ -976,7 +980,7 @@ impl<'a> ListenerBuilder<'a> {
     #[inline]
     pub fn listen<F>(self, handler: F) -> io::Result<Listener>
     where
-        F: Fn(Result<IncomingConnection, Error>) + Send + Sync + 'static,
+        F: FnMut(Result<IncomingConnection, Error>) + Send + 'static,
     {
         Listener::start_requiring(
             InactiveListener::mach_service(self.name),

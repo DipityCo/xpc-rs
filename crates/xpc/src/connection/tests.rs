@@ -1,8 +1,9 @@
 use std::{
+    cell::Cell,
     ffi::{CStr, CString},
     io,
     ops::ControlFlow,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
@@ -332,8 +333,49 @@ fn a_reply_extends_from_an_iterator() {
 }
 
 #[test]
+fn handlers_keep_state_without_a_lock() {
+    let mut clients = 0;
+    let listener = Listener::start(anonymous_listener(), move |peer| {
+        let Ok(peer) = peer else { return };
+        clients += 1;
+        let client = clients;
+        // A `Cell` isn't `Sync`, so only a handler that runs one event at a time can hold one
+        let seen = Cell::new(0);
+        peer.activate(move |conn, message| {
+            if message.is_ok() {
+                seen.set(seen.get() + 1);
+                let reply = Dictionary::builder()
+                    .insert_int64(c"client", client)
+                    .insert_int64(c"seen", seen.get())
+                    .build();
+                conn.send_message(reply);
+            }
+        })
+        .detach();
+    });
+
+    let (tx, rx) = mpsc::channel();
+    let connect = || {
+        let tx = tx.clone();
+        PeerConnection::start(listener.connect(), move |_, message| {
+            if let Ok(reply) = message {
+                let _ = tx.send((reply.get_int64(c"client"), reply.get_int64(c"seen")));
+            }
+        })
+    };
+    let first = connect();
+    first.send_message(message());
+    first.send_message(message());
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), (Some(1), Some(1)));
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), (Some(1), Some(2)));
+    let second = connect();
+    second.send_message(message());
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), (Some(2), Some(1)));
+}
+
+#[test]
 fn echo_then_cancel() {
-    let peers = Mutex::new(Vec::new());
+    let mut peers = Vec::new();
     let listener = Listener::start(anonymous_listener(), move |peer| {
         if let Ok(peer) = peer {
             let sender = peer.activate(|conn, message| {
@@ -341,7 +383,7 @@ fn echo_then_cancel() {
                     conn.send_message(dict);
                 }
             });
-            peers.lock().unwrap().push(sender);
+            peers.push(sender);
         }
     });
 

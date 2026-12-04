@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, UnsafeCell},
     panic::{AssertUnwindSafe, catch_unwind},
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -10,13 +11,16 @@ use std::{
     time::Duration,
 };
 
+use libxpc_sys::{dispatch_queue_t, xpc_connection_set_target_queue};
+
 use super::{
-    ClosedFlag, Connection, Event, InactiveConnection, InactiveListener, TakeOnce,
+    ClosedFlag, Connection, Event, InactiveConnection, InactiveListener, Serial, TakeOnce,
     anonymous_listener, connect_to, with_event,
 };
 use crate::{
     error::ErrorKind,
     message::{Dictionary, Int64},
+    object::Object,
     tests::{in_child, run_in_child},
 };
 
@@ -138,10 +142,9 @@ fn events_follow_libxpcs_lifecycle() {
 #[test]
 fn a_peer_dropped_after_its_handler_returns_is_rejected() {
     let (peers_tx, peers) = mpsc::channel();
-    let peers_tx = std::sync::Mutex::new(peers_tx);
     let listener = anonymous_listener().activate(move |_, event| {
         if let Event::Peer(peer) = event {
-            let _ = peers_tx.lock().unwrap().send(peer);
+            let _ = peers_tx.send(peer);
         }
     });
     let (tx, rx) = mpsc::channel();
@@ -463,4 +466,86 @@ fn a_suspended_connection_holds_events_but_still_sends() {
 
     client.resume();
     received.recv_timeout(TIMEOUT).unwrap();
+}
+
+unsafe extern "C" {
+    safe fn dispatch_get_global_queue(identifier: isize, flags: usize) -> dispatch_queue_t;
+}
+
+/// Moves the connection's handler to a concurrent queue, where libxpc still runs it one event at
+/// a time.
+fn on_a_concurrent_queue(inactive: &InactiveConnection) {
+    // SAFETY: The connection is live and inactive, and global queues are never freed
+    unsafe {
+        xpc_connection_set_target_queue(
+            inactive.conn.as_conn_ptr(),
+            dispatch_get_global_queue(0, 0),
+        );
+    }
+}
+
+#[test]
+fn a_handler_on_a_concurrent_queue_runs_one_event_at_a_time() {
+    const SENDS: i64 = 200;
+
+    let inactive = anonymous_listener();
+    on_a_concurrent_queue(&inactive.0);
+    let listener = inactive.activate(|_, event| {
+        if let Event::Peer(peer) = event {
+            on_a_concurrent_queue(&peer);
+            let mut seen = 0;
+            let _ = peer.activate(move |conn, event| {
+                if let Event::Message(_) = event {
+                    // A read and a write with a pause between, so overlapping calls would lose a count
+                    let next = seen + 1;
+                    thread::sleep(Duration::from_micros(50));
+                    seen = next;
+                    conn.send_message(Dictionary::builder().insert_int64(c"seen", seen).build());
+                }
+            });
+        }
+    });
+    let (tx, rx) = mpsc::channel();
+    let client = connect_to(&listener).activate(move |_, event| {
+        if let Event::Message(message) = event {
+            let _ = tx.send(message.get_int64(c"seen"));
+        }
+    });
+
+    thread::scope(|scope| {
+        for _ in 0..race_threads() {
+            scope.spawn(|| {
+                for _ in 0..SENDS {
+                    client.send_message(Dictionary::builder().build());
+                }
+            });
+        }
+    });
+    let total = SENDS * i64::try_from(race_threads()).unwrap();
+    let last = (0..total)
+        .map(|_| rx.recv_timeout(TIMEOUT).unwrap())
+        .max()
+        .flatten();
+    assert_eq!(last, Some(total));
+    client.cancel();
+    listener.cancel();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "an event handler ran while another call to it was running")]
+#[expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "the test breaks `Serial::call`'s contract on purpose"
+)]
+fn overlapping_handler_calls_panic_in_debug_builds() {
+    type Handler = Box<dyn FnMut(&Object)>;
+
+    let this: Rc<Cell<*const Serial<Handler>>> = Rc::new(Cell::new(std::ptr::null()));
+    let inner = this.clone();
+    let serial = Serial::new(
+        Box::new(move |event: &Object| unsafe { (*inner.get()).call(event) }) as Handler,
+    );
+    this.set(&raw const serial);
+    unsafe { serial.call(Int64::new(1).as_object()) };
 }
