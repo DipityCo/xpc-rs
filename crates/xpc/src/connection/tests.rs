@@ -254,6 +254,23 @@ fn replies_fail_when_the_peer_is_rejected() {
 }
 
 #[test]
+fn an_accepted_connection_dropped_at_once_never_runs_its_handler() {
+    let (events_tx, events) = mpsc::channel();
+    let listener = Listener::start(anonymous_listener(), move |peer| {
+        if let Ok(peer) = peer {
+            let events_tx = events_tx.clone();
+            let _ = peer.activate(move |_, _| {
+                let _ = events_tx.send(());
+            });
+        }
+    });
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    let error = client.send_message_with_reply_sync(message()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionInterrupted);
+    assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[test]
 fn echo_then_cancel() {
     let peers = Mutex::new(Vec::new());
     let listener = Listener::start(anonymous_listener(), move |peer| {
@@ -565,7 +582,7 @@ fn a_sender_fails_once_its_owner_closes_the_connection() {
     drop(client);
     let error = sender.send_message(message()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
-    // The reply variants still send, and get the error as their reply
+    // The reply variants skip the closed check, and libxpc answers them with the error
     let (tx, rx) = mpsc::channel();
     sender.send_message_with_reply(message(), move |reply| {
         let _ = tx.send(reply.map(|_| ()).map_err(|e| e.kind()));

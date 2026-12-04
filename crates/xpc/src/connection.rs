@@ -225,8 +225,8 @@ impl Drop for PeerConnection {
 /// is cancelled or dropped without being [detached](PeerConnection::detach), or once it becomes
 /// invalid. After that, [`send_message`](Self::send_message) returns
 /// [`ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid) without sending. The reply
-/// variants still send, and get `ConnectionInvalid` as their reply. Dropping a `Sender` leaves the
-/// connection open.
+/// variants skip that check, and libxpc answers them with `ConnectionInvalid`. Dropping a `Sender`
+/// leaves the connection open.
 ///
 /// Two senders are equal when they send on the same connection, so a set of senders can drop one
 /// from inside that connection's handler.
@@ -368,7 +368,13 @@ impl Listener {
     /// use xpc::connection::Listener;
     ///
     /// let _listener = Listener::listen(c"com.example.echo", |incoming| {
-    ///     let Ok(incoming) = incoming else { return };
+    ///     let incoming = match incoming {
+    ///         Ok(incoming) => incoming,
+    ///         Err(error) => {
+    ///             eprintln!("the listener failed: {error}");
+    ///             return;
+    ///         }
+    ///     };
     ///     incoming
     ///         .activate(|connection, message| {
     ///             if let Ok(message) = message {
