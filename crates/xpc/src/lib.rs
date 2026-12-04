@@ -34,9 +34,15 @@
 //! ```no_run
 //! use xpc::{connection::PeerConnection, message::Dictionary};
 //!
-//! let connection = PeerConnection::connect(c"com.example.echo", |_connection, message| println!("{message:?}"));
+//! # fn main() -> Result<(), xpc::error::Error> {
+//! let connection = PeerConnection::connect(c"com.example.echo", |_connection, message| {
+//!     println!("the service sent {message:?}");
+//! });
 //! let request = Dictionary::builder().insert_string(c"hello", c"hi").build();
-//! let reply = connection.send_message_with_reply_sync(&request);
+//! let reply = connection.send_message_with_reply_sync(&request)?;
+//! println!("{reply:?}");
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! A service that echoes each request back:
