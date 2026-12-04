@@ -814,6 +814,12 @@ fn builders_reach_missing_mach_services() {
 
 #[test]
 fn builders_reject_an_invalid_requirement() {
+    // One handler type for both outcomes, since coverage scores each instantiation separately
+    let listen = |requirement: &CStr| {
+        Listener::builder(MISSING)
+            .peer_requirement(requirement)
+            .listen(|_| {})
+    };
     for requirement in [c"not a requirement ((", c""] {
         let error = PeerConnection::builder(MISSING)
             .peer_requirement(requirement)
@@ -821,12 +827,10 @@ fn builders_reject_an_invalid_requirement() {
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
 
-        let error = Listener::builder(MISSING)
-            .peer_requirement(requirement)
-            .listen(|_| {})
-            .unwrap_err();
+        let error = listen(requirement).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
+    assert!(listen(APPLE_ONLY).is_ok());
 }
 
 #[test]

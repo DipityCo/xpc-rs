@@ -984,6 +984,13 @@ impl<'a> ListenerBuilder<'a> {
             handler,
         )
     }
+
+    /// Returns the listener unactivated, because the stream layer activates it with a handler that
+    /// can suspend it, which [`listen`](Self::listen) doesn't allow.
+    #[cfg(feature = "stream")]
+    pub(crate) fn inactive(self) -> io::Result<InactiveListener> {
+        InactiveListener::mach_service(self.name).require(self.requirement)
+    }
 }
 
 /// Calls `f` with a message or error. Peers only reach a listener, so `f` never sees them.
