@@ -100,3 +100,8 @@ pub mod object;
 pub mod rc;
 #[cfg(test)]
 mod tests;
+
+/// Compiles the README's examples as doctests.
+#[cfg(all(doctest, feature = "stream"))]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
