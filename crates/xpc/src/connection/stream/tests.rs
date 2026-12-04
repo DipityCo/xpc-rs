@@ -71,13 +71,9 @@ fn builders_reject_an_invalid_requirement() {
 }
 
 #[test]
-#[expect(
-    clippy::used_underscore_binding,
-    reason = "reads the private `_listener` field"
-)]
 fn stream_peers_report_the_process_on_the_other_side() {
     let mut service = Listener::start(anonymous_listener());
-    let client = PeerConnection::start(service._listener.connect());
+    let client = PeerConnection::start(service.inner.connect());
     assert_eq!(
         (client.pid(), client.euid(), client.egid(), client.asid()),
         (None, None, None, None)
@@ -99,16 +95,12 @@ fn stream_peers_report_the_process_on_the_other_side() {
 }
 
 #[test]
-#[expect(
-    clippy::used_underscore_binding,
-    reason = "reads the private `_listener` field"
-)]
 fn a_stream_service_that_fails_the_requirement_is_refused() {
     let mut service = Listener::start(anonymous_listener());
     let (handler, messages) = forward();
     let mut client = PeerConnection {
         connection: connection::PeerConnection::start_requiring(
-            service._listener.connect(),
+            service.inner.connect(),
             Some(c"anchor apple"),
             handler,
         )
@@ -137,13 +129,9 @@ fn a_reply_whose_handler_is_dropped_is_invalid() {
 }
 
 #[test]
-#[expect(
-    clippy::used_underscore_binding,
-    reason = "reads the private `_listener` field"
-)]
 fn stream_echo() {
     let mut service = Listener::start(anonymous_listener());
-    let mut client = PeerConnection::start(service._listener.connect());
+    let mut client = PeerConnection::start(service.inner.connect());
     client.send_message(
         Dictionary::builder()
             .insert(c"hello", Data::new(b"hi"))
@@ -162,13 +150,9 @@ fn stream_echo() {
 }
 
 #[test]
-#[expect(
-    clippy::used_underscore_binding,
-    reason = "reads the private `_listener` field"
-)]
 fn stream_request_and_reply() {
     let mut service = Listener::start(anonymous_listener());
-    let client = PeerConnection::start(service._listener.connect());
+    let client = PeerConnection::start(service.inner.connect());
     let reply = client.send_message_with_reply(
         Dictionary::builder()
             .insert(c"hello", Data::new(b"hi"))
@@ -191,15 +175,11 @@ fn stream_request_and_reply() {
 }
 
 #[test]
-#[expect(
-    clippy::used_underscore_binding,
-    reason = "reads the private `_listener` field"
-)]
 fn a_stream_sender_sends_while_another_task_reads() {
     use std::collections::HashSet;
 
     let mut service = Listener::start(anonymous_listener());
-    let client = PeerConnection::start(service._listener.connect());
+    let client = PeerConnection::start(service.inner.connect());
     let sender = client.sender();
     assert_eq!(sender, client.sender());
     assert_eq!(HashSet::from([sender.clone(), client.sender()]).len(), 1);
@@ -245,4 +225,29 @@ fn a_future_holding_a_borrowed_value_is_send() {
     }
     fn assert_send<F: Future + Send>(_: fn(PeerConnection) -> F) {}
     assert_send(reads_across_await);
+}
+
+#[test]
+fn an_anonymous_stream_listener_serves_clients_through_its_endpoint() {
+    let mut service = Listener::anonymous();
+    let client = PeerConnection::connect_endpoint(&service.endpoint());
+    let reply = client.send_message_with_reply(
+        Dictionary::builder()
+            .insert(c"hello", Data::new(b"hi"))
+            .build(),
+    );
+
+    let mut peer = block_on(service.next()).unwrap().unwrap();
+    let request = block_on(peer.next()).unwrap().unwrap();
+    request
+        .create_reply()
+        .unwrap()
+        .insert(c"echo", &request)
+        .send();
+
+    let reply = block_on(reply).unwrap();
+    assert!(matches!(
+        reply.get(c"echo"),
+        Some(MessageRef::Dictionary(_))
+    ));
 }

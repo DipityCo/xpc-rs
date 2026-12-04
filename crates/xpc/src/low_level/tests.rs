@@ -11,8 +11,8 @@ use std::{
 };
 
 use super::{
-    ClosedFlag, Connection, Event, InactiveConnection, TakeOnce, anonymous_listener, connect_to,
-    with_event,
+    ClosedFlag, Connection, Event, InactiveConnection, InactiveListener, TakeOnce,
+    anonymous_listener, connect_to, with_event,
 };
 use crate::{
     error::ErrorKind,
@@ -88,7 +88,7 @@ fn inactive_connections_drop_without_crashing() {
     drop(InactiveConnection::mach_service(
         c"com.example.xpc-rs.missing",
     ));
-    drop(InactiveConnection::mach_service_listener(
+    drop(InactiveListener::mach_service(
         c"com.example.xpc-rs.missing",
     ));
     drop(anonymous_listener());
@@ -202,6 +202,7 @@ fn a_panic_while_making_a_handler_unwinds() {
     if in_child() {
         let panic = catch_unwind(AssertUnwindSafe(|| {
             anonymous_listener()
+                .0
                 .activate_with(|_| -> fn(&Connection, Event<'_>) { panic!("no handler") })
         }))
         .unwrap_err();
