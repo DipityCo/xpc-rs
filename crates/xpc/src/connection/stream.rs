@@ -1,4 +1,5 @@
-//! Connections as async streams.
+//! Connections as async streams, with the same names as the callback types in
+//! [`connection`](super).
 //!
 //! ```no_run
 //! # async fn run() -> Result<(), xpc::error::Error> {
