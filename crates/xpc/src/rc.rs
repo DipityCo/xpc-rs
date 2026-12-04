@@ -90,17 +90,52 @@ impl<T: XpcObject> Retained<T> {
         Self { ptr }
     }
 
+    /// Takes ownership of one retain on the object at `ptr`, as [`into_raw`](Self::into_raw)
+    /// gave up.
+    ///
+    /// `Retained::<Object>::from_raw` followed by [`downcast`](Retained::downcast) checks the
+    /// type instead of trusting it.
+    ///
     /// # Safety
     ///
-    /// `ptr` must be a non-null XPC object of type `T`, and the caller must give up one retain on
-    /// it.
-    pub(crate) unsafe fn from_raw(ptr: xpc_object_t) -> Self {
+    /// - `ptr` is a live XPC object of type `T`.
+    /// - The caller gives up one retain on it.
+    /// - While this crate holds a reference to the object, calls through other pointers to it
+    ///   follow the rules [`as_ptr`](crate::object::Object::as_ptr) describes.
+    ///
+    /// # Panics
+    ///
+    /// Panics in debug builds if `ptr` is null or not a `T`.
+    #[must_use]
+    #[inline]
+    pub unsafe fn from_raw(ptr: xpc_object_t) -> Self {
         // SAFETY: The caller guarantees `ptr` is a live XPC object
         debug_assert_is::<T>(unsafe { Object::from_ptr(ptr) });
         Self {
             // SAFETY: The caller guarantees `ptr` is non-null
             ptr: unsafe { NonNull::new_unchecked(ptr.cast()) },
         }
+    }
+
+    /// Gives up the retain and returns the object's pointer, which
+    /// [`from_raw`](Self::from_raw) takes back.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xpc::{message::Dictionary, rc::Retained, sys};
+    ///
+    /// let dict = Dictionary::builder().insert_int64(c"n", 1).build();
+    /// let ptr = Retained::into_raw(dict);
+    /// // SAFETY: `ptr` is a live dictionary
+    /// assert_eq!(unsafe { sys::xpc_dictionary_get_count(ptr) }, 1);
+    /// // SAFETY: `ptr` is a dictionary, and `into_raw` gave up the retain this takes back
+    /// let dict = unsafe { Retained::<Dictionary>::from_raw(ptr) };
+    /// ```
+    #[must_use = "the pointer holds a retain, which leaks unless `from_raw` takes it back"]
+    #[inline]
+    pub fn into_raw(this: Self) -> xpc_object_t {
+        ManuallyDrop::new(this).ptr.as_ptr().cast()
     }
 
     /// Converts to a `Retained<Object>`.
@@ -215,10 +250,17 @@ macro_rules! xpc_object {
         }
 
         impl $name {
+            /// Returns the object's pointer, valid for as long as `&self`. It holds no retain of
+            /// its own.
+            ///
+            /// Calls through it must only read. This crate shares objects between threads on the
+            /// basis that they don't change, and it serializes the changes it makes itself, such
+            /// as sending a received message or creating its reply. It also manages the
+            /// connections it creates, so a call must not change one it reaches through the
+            /// pointer, such as a received message's remote connection.
             #[inline]
-            #[expect(clippy::allow_attributes, reason = "only some expansions leave it unused")]
-            #[allow(dead_code, reason = "not every type reads its own pointer")]
-            pub(crate) fn as_ptr(&self) -> libxpc_sys::xpc_object_t {
+            #[must_use]
+            $vis fn as_ptr(&self) -> libxpc_sys::xpc_object_t {
                 std::ptr::from_ref(self).cast_mut().cast()
             }
 

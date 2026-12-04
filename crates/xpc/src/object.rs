@@ -62,11 +62,21 @@ impl Object {
         unsafe { CStr::from_ptr(xpc_type_get_name(self.xpc_type())) }
     }
 
+    /// Borrows the object at `ptr` for `'a`. [`downcast_ref`](Self::downcast_ref) then views it
+    /// as its own type.
+    ///
     /// # Safety
     ///
-    /// `ptr` must be an XPC object that stays alive for `'a`.
+    /// - `ptr` is a live XPC object that stays alive for `'a`.
+    /// - During `'a`, and while a [`Retained`] taken from the borrow exists, calls through other
+    ///   pointers to the object follow the rules [`as_ptr`](Self::as_ptr) describes.
+    ///
+    /// # Panics
+    ///
+    /// Panics in debug builds if `ptr` is null.
+    #[must_use]
     #[inline]
-    pub(crate) unsafe fn from_ptr<'a>(ptr: xpc_object_t) -> &'a Self {
+    pub unsafe fn from_ptr<'a>(ptr: xpc_object_t) -> &'a Self {
         debug_assert!(!ptr.is_null(), "null XPC object");
         // SAFETY: The caller guarantees `ptr` is a live XPC object, and `Object` is a view of one
         unsafe { &*ptr.cast_const().cast() }
