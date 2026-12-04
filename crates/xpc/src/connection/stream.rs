@@ -11,20 +11,28 @@
 //! # Ok(()) }
 //! ```
 //!
+//! A service serves each client in its own future, so one client's stream doesn't hold up the
+//! rest. [`for_each_concurrent`] runs them all in one task, which needs no runtime. Work that keeps
+//! the CPU busy belongs in a spawned task.
+//!
+//! [`for_each_concurrent`]: https://docs.rs/futures/latest/futures/stream/trait.StreamExt.html#method.for_each_concurrent
+//!
 //! ```no_run
 //! # async fn run() {
 //! use futures::StreamExt;
 //! use xpc::connection::stream::Listener;
 //!
-//! let mut listener = Listener::listen(c"com.example.echo");
-//! while let Some(Ok(mut connection)) = listener.next().await {
-//!     while let Some(Ok(request)) = connection.next().await {
-//!         match request.create_reply() {
-//!             Some(reply) => reply.insert(c"echo", &request).send(),
-//!             None => connection.send_message(&request),
+//! Listener::listen(c"com.example.echo")
+//!     .for_each_concurrent(None, |connection| async move {
+//!         let Ok(mut connection) = connection else { return };
+//!         while let Some(Ok(request)) = connection.next().await {
+//!             match request.create_reply() {
+//!                 Some(reply) => reply.insert(c"echo", &request).send(),
+//!                 None => connection.send_message(&request),
+//!             }
 //!         }
-//!     }
-//! }
+//!     })
+//!     .await;
 //! # }
 //! ```
 
