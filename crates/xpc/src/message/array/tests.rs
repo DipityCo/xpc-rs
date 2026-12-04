@@ -12,7 +12,7 @@ fn push_and_get() {
 
     assert_eq!(array.len(), 3);
     assert!(matches!(array.get(0), Some(MessageRef::Data(d)) if d.as_slice() == b"first"));
-    assert!(matches!(array.get(1), Some(MessageRef::String(s)) if s.as_str() == Ok("second")));
+    assert!(matches!(array.get(1), Some(MessageRef::String(s)) if s.to_str() == Ok("second")));
     assert!(matches!(array.get(2), Some(MessageRef::Dictionary(d)) if d.contains_key(c"k")));
     assert!(array.get(3).is_none());
     assert!(array.get(usize::MAX).is_none());

@@ -20,7 +20,7 @@ fn lookups() {
     assert!(!dict.contains_key(c"missing"));
     assert!(dict.get(c"missing").is_none());
     assert!(matches!(dict.get(c"data"), Some(MessageRef::Data(d)) if d.as_slice() == b"hi"));
-    assert!(matches!(dict.get(c"name"), Some(MessageRef::String(s)) if s.as_str() == Ok("xpc")));
+    assert!(matches!(dict.get(c"name"), Some(MessageRef::String(s)) if s.to_str() == Ok("xpc")));
     assert!(matches!(dict.get(c"int"), Some(MessageRef::Int64(i)) if i.value() == 7));
     assert!(
         matches!(dict.get(c"endpoint"), Some(MessageRef::Other(o)) if o.type_name() == c"endpoint")
