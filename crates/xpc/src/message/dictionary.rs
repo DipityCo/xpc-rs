@@ -310,7 +310,7 @@ macro_rules! inserts {
         ///
         /// # Panics
         ///
-        /// Panics in debug builds if `value` holds a connection.
+        /// Panics in debug builds if `value` is a connection.
         #[doc(alias = "xpc_dictionary_set_value")]
         #[inline]
         pub fn insert(self, key: &CStr, value: impl Value) -> Self {

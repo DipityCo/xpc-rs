@@ -62,6 +62,8 @@ use crate::{
 };
 
 /// A value that a dictionary or array can hold.
+///
+/// It's sealed, so only this crate's types implement it.
 pub trait Value: value::Sealed {
     /// Returns the value as an [`Object`].
     fn as_object(&self) -> &Object;

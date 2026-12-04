@@ -7,6 +7,8 @@ use libxpc_sys::{xpc_object_t, xpc_release, xpc_retain};
 use crate::object::Object;
 
 /// An XPC object type.
+///
+/// It's sealed, so only this crate's object types implement it.
 pub trait XpcObject: sealed::Sealed + Sized {
     /// Returns the object as an [`Object`].
     #[inline]
