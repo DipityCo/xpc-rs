@@ -2,8 +2,9 @@ use libxpc_sys::xpc_int64_create;
 
 use super::Object;
 use crate::{
-    message::{Data, Dictionary},
+    message::{Data, Dictionary, Int64},
     rc::Retained,
+    sys,
 };
 
 fn int64() -> Retained<Object> {
@@ -46,4 +47,31 @@ fn from_ptr_rejects_null() {
 fn cast_unchecked_checks_type() {
     let data = Data::new(b"hello");
     let _: &Dictionary = unsafe { data.as_object().cast_unchecked() };
+}
+
+#[test]
+fn as_ptr_reaches_the_raw_bindings() {
+    let dict = Dictionary::builder().insert_int64(c"n", 1).build();
+    assert_eq!(unsafe { sys::xpc_dictionary_get_count(dict.as_ptr()) }, 1);
+}
+
+#[test]
+fn a_retain_round_trips_through_a_raw_pointer() {
+    let dict = Dictionary::builder().insert_int64(c"n", 1).build();
+    let ptr = dict.as_ptr();
+    let raw = Retained::into_raw(dict);
+    assert_eq!(raw, ptr);
+
+    let dict: Retained<Dictionary> = unsafe { Retained::from_raw(raw) };
+    assert_eq!(dict.get_int64(c"n"), Some(1));
+}
+
+#[test]
+fn a_raw_pointer_from_the_bindings_can_be_borrowed_or_owned() {
+    let ptr = unsafe { sys::xpc_int64_create(7) };
+    let borrowed = unsafe { Object::from_ptr(ptr) };
+    assert_eq!(borrowed.downcast_ref::<Int64>().map(Int64::value), Some(7));
+
+    let owned = unsafe { Retained::<Object>::from_raw(ptr) };
+    assert_eq!(owned.downcast::<Int64>().unwrap().value(), 7);
 }
