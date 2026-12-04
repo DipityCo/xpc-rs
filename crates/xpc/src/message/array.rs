@@ -17,6 +17,21 @@ use crate::{
 
 xpc_object! {
     /// An XPC array.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xpc::message::Array;
+    ///
+    /// let names = Array::builder()
+    ///     .push_string(c"first")
+    ///     .push_string(c"second")
+    ///     .build();
+    ///
+    /// assert_eq!(names.len(), 2);
+    /// assert_eq!(names.get_string(1), Some(c"second"));
+    /// assert!(names.get(2).is_none());
+    /// ```
     #[doc(alias = "XPC_TYPE_ARRAY")]
     pub Array: Array
 }

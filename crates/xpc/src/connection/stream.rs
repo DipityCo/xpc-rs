@@ -87,6 +87,8 @@ pub struct PeerConnection {
 /// [`ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid), and a [`Reply`] resolves to
 /// it. Two senders are equal when they send on the same connection.
 ///
+/// # Examples
+///
 /// ```no_run
 /// # async fn run() {
 /// use futures::StreamExt;

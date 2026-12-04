@@ -19,6 +19,22 @@ use crate::{
 
 xpc_object! {
     /// An XPC dictionary with C-string keys. Connections send and receive only dictionaries.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xpc::message::Dictionary;
+    ///
+    /// let point = Dictionary::builder()
+    ///     .insert_string(c"label", c"origin")
+    ///     .insert_int64(c"x", 0)
+    ///     .build();
+    ///
+    /// assert_eq!(point.len(), 2);
+    /// assert_eq!(point.get_string(c"label"), Some(c"origin"));
+    /// assert!(point.contains_key(c"x"));
+    /// assert!(point.get(c"y").is_none());
+    /// ```
     #[doc(alias = "XPC_TYPE_DICTIONARY")]
     pub Dictionary: Dictionary
 }
@@ -40,6 +56,23 @@ pub struct DictionaryBuilder {
 ///
 /// Dropping it unsent answers the requester with
 /// [`ErrorKind::ConnectionInterrupted`](crate::error::ErrorKind::ConnectionInterrupted).
+///
+/// # Examples
+///
+/// ```no_run
+/// use xpc::{connection::Listener, message::Dictionary};
+///
+/// let _listener = Listener::listen(c"com.example.status", |incoming| {
+///     let Ok(incoming) = incoming else { return };
+///     incoming
+///         .activate(|_connection, message| {
+///             if let Some(reply) = message.ok().and_then(Dictionary::create_reply) {
+///                 reply.insert_string(c"status", c"ready").send();
+///             }
+///         })
+///         .detach();
+/// });
+/// ```
 #[derive(Debug)]
 #[must_use = "dropping a reply unsent answers the requester with `ConnectionInterrupted`"]
 pub struct ReplyBuilder {
@@ -197,6 +230,25 @@ impl Dictionary {
     ///
     /// This corresponds to
     /// [`xpc_dictionary_create_reply`](libxpc_sys::xpc_dictionary_create_reply).
+    ///
+    /// # Examples
+    ///
+    /// A service answers a request from its connection's handler. A dictionary it built itself
+    /// isn't a request, so it has no reply to create.
+    ///
+    /// ```
+    /// use xpc::message::Dictionary;
+    ///
+    /// fn answer(request: &Dictionary) {
+    ///     if let Some(reply) = request.create_reply() {
+    ///         reply.insert_string(c"status", c"done").send();
+    ///     }
+    /// }
+    ///
+    /// let built = Dictionary::builder().build();
+    /// assert!(built.create_reply().is_none());
+    /// answer(&built);
+    /// ```
     #[doc(alias = "xpc_dictionary_create_reply")]
     #[must_use]
     #[inline]
