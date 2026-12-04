@@ -225,7 +225,7 @@ impl ArrayBuilder {
     ///
     /// # Panics
     ///
-    /// Panics in debug builds if `value` holds a connection.
+    /// Panics in debug builds if `value` is a connection.
     #[doc(alias = "xpc_array_append_value")]
     #[inline]
     pub fn push(self, value: impl Value) -> Self {
