@@ -12,6 +12,31 @@
 //! assert_eq!(message.get_int64(c"width"), 800);
 //! assert!(matches!(message.get(c"width"), Some(MessageRef::Int64(w)) if w.value() == 800));
 //! ```
+//!
+//! # Strings and keys
+//!
+//! Keys and string values are C strings, because libxpc takes nothing else. Fixed text is a
+//! `c"…"` literal. Runtime text goes through [`CString::new`](std::ffi::CString::new), which fails
+//! if the text holds a nul. libxpc copies every string it's given, so the `CString` can drop as
+//! soon as the call returns.
+//!
+//! ```
+//! use std::ffi::CString;
+//!
+//! use xpc::message::Dictionary;
+//!
+//! # fn main() -> Result<(), std::ffi::NulError> {
+//! let worker = 7;
+//! let message = Dictionary::builder()
+//!     .insert_string(c"name", &CString::new(format!("worker-{worker}"))?)
+//!     .insert_bool(&CString::new(format!("worker-{worker}-ready"))?, true)
+//!     .build();
+//!
+//! assert_eq!(message.get_string(c"name"), Some(c"worker-7"));
+//! assert!(message.get_bool(c"worker-7-ready"));
+//! # Ok(())
+//! # }
+//! ```
 
 mod array;
 mod data;

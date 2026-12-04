@@ -288,7 +288,9 @@ macro_rules! inserts {
             self
         }
 
-        /// Inserts `value` as an XPC string for `key`, replacing any value already there.
+        /// Inserts `value` as an XPC string for `key`, replacing any value already there. Runtime
+        /// text needs a [`CString`](std::ffi::CString) first, as the [module
+        /// docs](crate::message#strings-and-keys) show.
         ///
         /// This corresponds to
         /// [`xpc_dictionary_set_string`](libxpc_sys::xpc_dictionary_set_string).

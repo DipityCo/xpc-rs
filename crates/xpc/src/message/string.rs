@@ -15,7 +15,8 @@ xpc_object! {
 }
 
 impl String {
-    /// Creates an XPC string from `string`.
+    /// Creates an XPC string from `string`. Runtime text needs a [`CString`](std::ffi::CString)
+    /// first, as the [module docs](crate::message#strings-and-keys) show.
     ///
     /// This corresponds to [`xpc_string_create`](libxpc_sys::xpc_string_create).
     #[doc(alias = "xpc_string_create")]
