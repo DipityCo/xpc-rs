@@ -219,8 +219,7 @@ impl Drop for PeerConnection {
 
 /// A handle that sends on a connection without owning it.
 ///
-/// Like [`tokio::sync::mpsc::Sender`](https://docs.rs/tokio/latest/tokio/sync/mpsc/struct.Sender.html),
-/// a `Sender` doesn't keep its connection open. The connection closes once its [`PeerConnection`]
+/// A `Sender` doesn't keep its connection open. The connection closes once its [`PeerConnection`]
 /// is cancelled or dropped without being [detached](PeerConnection::detach), or once it becomes
 /// invalid. After that, [`send_message`](Self::send_message) returns
 /// [`ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid) without sending. The reply
