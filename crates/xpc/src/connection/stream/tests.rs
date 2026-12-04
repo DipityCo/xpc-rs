@@ -127,3 +127,17 @@ fn a_stream_sender_sends_while_another_task_reads() {
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
 }
+
+#[test]
+fn a_future_holding_a_borrowed_value_is_send() {
+    async fn reads_across_await(client: PeerConnection) {
+        let reply = client
+            .send_message_with_reply(Dictionary::builder().build())
+            .await;
+        let value = reply.as_deref().ok().and_then(|reply| reply.get(c"hello"));
+        futures::future::ready(()).await;
+        let _ = value.is_some();
+    }
+    fn assert_send<F: Future + Send>(_: fn(PeerConnection) -> F) {}
+    assert_send(reads_across_await);
+}

@@ -31,3 +31,40 @@ pub(crate) fn run_in_child(test: &str) -> ExitStatus {
 pub(crate) fn signal_from_child(test: &str) -> Option<i32> {
     run_in_child(test).signal()
 }
+
+const _: () = {
+    const fn shared<T: Sync>() {}
+    const fn owned<T: Send + Sync>() {}
+
+    // Generic code over any object type keeps `Retained`'s `Send` and `Sync`
+    const fn generic<T: crate::rc::XpcObject>() {
+        owned::<crate::rc::Retained<T>>();
+    }
+
+    use crate::{
+        message::{
+            Array, Bool, Data, Date, Dictionary, Double, Fd, Int64, Null, String, Uint64, Uuid,
+        },
+        object::Object,
+        rc::Retained,
+    };
+
+    shared::<Object>();
+    shared::<Array>();
+    shared::<Bool>();
+    shared::<Data>();
+    shared::<Date>();
+    shared::<Dictionary>();
+    shared::<Double>();
+    shared::<Fd>();
+    shared::<Int64>();
+    shared::<Null>();
+    shared::<String>();
+    shared::<Uint64>();
+    shared::<Uuid>();
+    shared::<crate::low_level::Connection>();
+    owned::<Retained<Object>>();
+    owned::<crate::error::Error>();
+
+    generic::<Object>();
+};

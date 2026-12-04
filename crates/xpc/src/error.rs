@@ -113,12 +113,6 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-// SAFETY: `obj` points at an immutable libxpc global
-unsafe impl Send for Error {}
-
-// SAFETY: `obj` points at an immutable libxpc global
-unsafe impl Sync for Error {}
-
 #[cfg(test)]
 #[expect(
     clippy::undocumented_unsafe_blocks,
