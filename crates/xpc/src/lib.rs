@@ -11,8 +11,10 @@
 //! each message for the length of its call, and [`to_owned`](ToOwned::to_owned) keeps one
 //! longer.
 //!
-//! Handlers run on XPC's threads. A connection delivers its events one at a time, and a
-//! panic in any handler aborts the process.
+//! Handlers run on XPC's threads. A connection delivers its events one at a time, so its
+//! handler is `FnMut` and can keep state in its captures without a lock. Handlers of different
+//! connections run in parallel, so state they share still needs one. A panic in any handler
+//! aborts the process.
 //!
 //! ## XPC features
 //!
