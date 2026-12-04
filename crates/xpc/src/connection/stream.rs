@@ -81,8 +81,10 @@ pub struct PeerConnection {
 /// A handle that sends on a connection without owning it.
 ///
 /// A task that reads a [`PeerConnection`] can hand senders to other tasks, which send while it
-/// reads. As with [`connection::Sender`], sends fail once the `PeerConnection` is dropped or the
-/// connection becomes invalid, and two senders are equal when they send on the same connection.
+/// reads. As with [`connection::Sender`], a closed connection fails each send.
+/// [`send_message`](Self::send_message) returns
+/// [`ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid), and a [`Reply`] resolves to
+/// it. Two senders are equal when they send on the same connection.
 ///
 /// ```no_run
 /// # async fn run() {
@@ -216,6 +218,11 @@ impl Sender {
     ///
     /// Returns [`ErrorKind::ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid) without
     /// sending once the connection is closed.
+    ///
+    /// # Aborts
+    ///
+    /// Aborts the process if `dict` is a request received on another connection that still awaits
+    /// its reply.
     #[doc(alias = "xpc_connection_send_message")]
     #[inline]
     pub fn send_message<T>(&self, dict: T) -> Result<(), Error>
@@ -226,7 +233,13 @@ impl Sender {
     }
 
     /// Sends `dict` and returns a future for its reply, as
-    /// [`PeerConnection::send_message_with_reply`] does.
+    /// [`PeerConnection::send_message_with_reply`] does. Once the connection is closed, the reply
+    /// is [`ErrorKind::ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid).
+    ///
+    /// # Aborts
+    ///
+    /// Aborts the process if `dict` is a request received on another connection that still awaits
+    /// its reply.
     #[doc(alias = "xpc_connection_send_message_with_reply")]
     pub fn send_message_with_reply<T>(&self, dict: T) -> Reply
     where

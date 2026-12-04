@@ -565,6 +565,17 @@ fn a_sender_fails_once_its_owner_closes_the_connection() {
     drop(client);
     let error = sender.send_message(message()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
+    // The reply variants still send, and get the error as their reply
+    let (tx, rx) = mpsc::channel();
+    sender.send_message_with_reply(message(), move |reply| {
+        let _ = tx.send(reply.map(|_| ()).map_err(|e| e.kind()));
+    });
+    assert_eq!(
+        rx.recv_timeout(TIMEOUT).unwrap(),
+        Err(ErrorKind::ConnectionInvalid)
+    );
+    let error = sender.send_message_with_reply_sync(message()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
 
     let client = PeerConnection::start(listener.connect(), |_, _| {});
     let sender = client.sender();
