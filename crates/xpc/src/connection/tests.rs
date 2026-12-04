@@ -482,7 +482,7 @@ fn every_value_type_survives_a_round_trip() {
     assert!(matches!(got.get(c"fd"), Some(MessageRef::Fd(f)) if f.dup().is_ok()));
     assert!(matches!(got.get(c"int64"), Some(MessageRef::Int64(i)) if i.value() == -3));
     assert!(matches!(got.get(c"null"), Some(MessageRef::Null(_))));
-    assert!(matches!(got.get(c"string"), Some(MessageRef::String(s)) if s.as_str() == Ok("s")));
+    assert!(matches!(got.get(c"string"), Some(MessageRef::String(s)) if s.to_str() == Ok("s")));
     assert!(matches!(got.get(c"uint64"), Some(MessageRef::Uint64(u)) if u.value() == u64::MAX));
     assert!(matches!(got.get(c"uuid"), Some(MessageRef::Uuid(u)) if u.as_bytes() == &[9; 16]));
 }

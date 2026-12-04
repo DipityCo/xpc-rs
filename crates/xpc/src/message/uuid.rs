@@ -8,17 +8,31 @@ xpc_object! {
     pub Uuid: Uuid, custom_debug
 }
 
-/// Prints the hyphenated lowercase hex form, such as `Uuid(01234567-89ab-cdef-0123-456789abcdef)`.
-impl std::fmt::Debug for Uuid {
+/// Prints the hyphenated lowercase hex form, such as `01234567-89ab-cdef-0123-456789abcdef`, and
+/// honours width, fill and alignment.
+impl std::fmt::Display for Uuid {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Uuid(")?;
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+
+        let mut text = [0; 36];
+        let mut at = 0;
         for (i, byte) in self.as_bytes().iter().enumerate() {
             if matches!(i, 4 | 6 | 8 | 10) {
-                f.write_str("-")?;
+                text[at] = b'-';
+                at += 1;
             }
-            write!(f, "{byte:02x}")?;
+            text[at] = HEX[usize::from(byte >> 4)];
+            text[at + 1] = HEX[usize::from(byte & 0xf)];
+            at += 2;
         }
-        f.write_str(")")
+        f.pad(str::from_utf8(&text).expect("hex digits and hyphens are ASCII"))
+    }
+}
+
+/// Prints the [`Display`](std::fmt::Display) form inside `Uuid(…)`.
+impl std::fmt::Debug for Uuid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Uuid({self})")
     }
 }
 

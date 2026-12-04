@@ -156,6 +156,12 @@ impl<T: XpcObject + fmt::Debug> fmt::Debug for Retained<T> {
     }
 }
 
+impl<T: XpcObject + fmt::Display> fmt::Display for Retained<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&**self, f)
+    }
+}
+
 // SAFETY: libxpc retains and releases objects atomically. Clones on different threads share one
 // object, which the `Sync` reasoning covers.
 unsafe impl<T: XpcObject> Send for Retained<T> {}
