@@ -14,6 +14,19 @@
 //! Handlers run on XPC's threads. A connection delivers its events one at a time, and a
 //! panic in any handler aborts the process.
 //!
+//! ## Callbacks or streams
+//!
+//! Each connection type comes in two forms with the same name. The [`connection`] types call a
+//! handler on XPC's queue for each event. The [`connection::stream`] types, behind the default
+//! `stream` feature, yield the same events as async streams that run on any executor. Code that
+//! uses both forms imports the module and writes `stream::PeerConnection`.
+//!
+//! | Type | Callbacks | Streams |
+//! |---|---|---|
+//! | Client connection | [`connection::PeerConnection`] | [`connection::stream::PeerConnection`] |
+//! | Listener | [`connection::Listener`] | [`connection::stream::Listener`] |
+//! | Sender | [`connection::Sender`] | [`connection::stream::Sender`] |
+//!
 //! ## Examples
 //!
 //! A client that sends a request and waits for its reply:

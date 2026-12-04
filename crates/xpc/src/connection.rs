@@ -1,5 +1,7 @@
 //! Connections that cancel when their owner drops, with handlers on XPC's queue.
 //!
+//! [`stream`] has the same types as async streams.
+//!
 //! ```no_run
 //! use xpc::connection::Listener;
 //!
