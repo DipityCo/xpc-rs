@@ -32,8 +32,10 @@ use std::{
 
 use crate::{
     error::{Error, ErrorKind},
-    low_level::{ClosedFlag, Connection, Event, InactiveConnection},
-    message::Dictionary,
+    low_level::{
+        ClosedFlag, Connection, Event, InactiveConnection, InactiveListener, ListenerConnection,
+    },
+    message::{Dictionary, Endpoint},
     rc::Retained,
 };
 
@@ -137,7 +139,25 @@ impl PeerConnection {
     where
         F: Fn(&PeerConnection, Result<&Dictionary, Error>) + Send + Sync + 'static,
     {
-        Ok(Self::start(require(inactive, requirement)?, handler))
+        Ok(Self::start(inactive.require(requirement)?, handler))
+    }
+
+    /// Connects to the listener behind `endpoint`, calling `handler` on XPC's queue for each
+    /// message or error. Each call makes a new connection.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_create_from_endpoint`](libxpc_sys::xpc_connection_create_from_endpoint).
+    ///
+    /// # Aborts
+    ///
+    /// Aborts the process if `handler` panics.
+    #[doc(alias = "xpc_connection_create_from_endpoint")]
+    #[inline]
+    pub fn connect_endpoint<F>(endpoint: &Endpoint, handler: F) -> Self
+    where
+        F: Fn(&PeerConnection, Result<&Dictionary, Error>) + Send + Sync + 'static,
+    {
+        Self::start(InactiveConnection::from_endpoint(endpoint), handler)
     }
 
     pub(crate) fn start<F>(inactive: InactiveConnection, handler: F) -> Self
@@ -444,12 +464,12 @@ impl Hash for Sender {
     }
 }
 
-/// A listener on a Mach service.
+/// A listener on a Mach service, or an anonymous one that clients reach through its endpoint.
 ///
 /// Dropping it stops listening.
 #[must_use = "dropping a `Listener` cancels it"]
 pub struct Listener {
-    conn: Retained<Connection>,
+    conn: ListenerConnection,
 }
 
 impl Listener {
@@ -499,7 +519,7 @@ impl Listener {
         T: AsRef<CStr>,
         F: Fn(Result<IncomingConnection, Error>) + Send + Sync + 'static,
     {
-        Self::start(InactiveConnection::mach_service_listener(name), handler)
+        Self::start(InactiveListener::mach_service(name), handler)
     }
 
     /// Returns a builder for a listener on the Mach service `name`, which can require each client
@@ -535,17 +555,77 @@ impl Listener {
     }
 
     pub(crate) fn start_requiring<F>(
-        inactive: InactiveConnection,
+        inactive: InactiveListener,
         requirement: Option<&CStr>,
         handler: F,
     ) -> io::Result<Self>
     where
         F: Fn(Result<IncomingConnection, Error>) + Send + Sync + 'static,
     {
-        Ok(Self::start(require(inactive, requirement)?, handler))
+        Ok(Self::start(inactive.require(requirement)?, handler))
     }
 
-    pub(crate) fn start<F>(inactive: InactiveConnection, handler: F) -> Self
+    /// Listens without a name, calling `handler` on XPC's queue for each connecting client or
+    /// error. Clients connect through the listener's [`endpoint`](Self::endpoint), which a
+    /// message can carry to another process.
+    ///
+    /// Dropping the listener interrupts the connections it accepted, and their handlers get
+    /// [`ErrorKind::ConnectionInterrupted`]. A request on one of them afterwards, or on a new
+    /// connection through its endpoint, fails with [`ErrorKind::ConnectionInvalid`], which closes
+    /// that connection.
+    ///
+    /// This corresponds to [`xpc_connection_create`](libxpc_sys::xpc_connection_create) with a
+    /// null name.
+    ///
+    /// # Aborts
+    ///
+    /// Aborts the process if `handler` panics.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xpc::connection::{Listener, PeerConnection};
+    ///
+    /// let listener = Listener::anonymous(|incoming| {
+    ///     let Ok(incoming) = incoming else { return };
+    ///     incoming
+    ///         .activate(|connection, message| {
+    ///             if let Ok(request) = message {
+    ///                 connection.send_message(request);
+    ///             }
+    ///         })
+    ///         .detach();
+    /// });
+    ///
+    /// let (tx, rx) = std::sync::mpsc::channel();
+    /// let client = PeerConnection::connect_endpoint(&listener.endpoint(), move |_, message| {
+    ///     let _ = tx.send(message.map(|echo| echo.get_int64(c"n")));
+    /// });
+    /// client.send_message(xpc::message::Dictionary::builder().insert_int64(c"n", 7).build());
+    /// assert_eq!(rx.recv().unwrap()?, Some(7));
+    /// # Ok::<(), xpc::error::Error>(())
+    /// ```
+    #[doc(alias = "xpc_connection_create")]
+    #[inline]
+    pub fn anonymous<F>(handler: F) -> Self
+    where
+        F: Fn(Result<IncomingConnection, Error>) + Send + Sync + 'static,
+    {
+        Self::start(InactiveListener::anonymous(), handler)
+    }
+
+    /// Returns an endpoint that clients connect to this listener through. A message can carry it
+    /// to another process.
+    ///
+    /// This corresponds to [`xpc_endpoint_create`](libxpc_sys::xpc_endpoint_create).
+    #[doc(alias = "xpc_endpoint_create")]
+    #[must_use]
+    #[inline]
+    pub fn endpoint(&self) -> Retained<Endpoint> {
+        self.conn.endpoint()
+    }
+
+    pub(crate) fn start<F>(inactive: InactiveListener, handler: F) -> Self
     where
         F: Fn(Result<IncomingConnection, Error>) + Send + Sync + 'static,
     {
@@ -803,23 +883,11 @@ impl<'a> ListenerBuilder<'a> {
         F: Fn(Result<IncomingConnection, Error>) + Send + Sync + 'static,
     {
         Listener::start_requiring(
-            InactiveConnection::mach_service_listener(self.name),
+            InactiveListener::mach_service(self.name),
             self.requirement,
             handler,
         )
     }
-}
-
-/// Sets `requirement`, if any, before the connection activates, so no message escapes it.
-#[inline]
-fn require(
-    inactive: InactiveConnection,
-    requirement: Option<&CStr>,
-) -> io::Result<InactiveConnection> {
-    if let Some(requirement) = requirement {
-        inactive.set_peer_requirement(requirement)?;
-    }
-    Ok(inactive)
 }
 
 /// Calls `f` with a message or error. Peers only reach a listener, so `f` never sees them.

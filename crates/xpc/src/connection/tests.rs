@@ -9,10 +9,10 @@ use std::{
 use super::{Listener, PeerConnection, on_incoming, on_message};
 use crate::{
     error::{Error, ErrorKind},
-    low_level::{Event, anonymous_listener},
+    low_level::{Event, InactiveConnection, anonymous_listener},
     message::{Data, Dictionary, Int64, MessageRef},
     rc::Retained,
-    tests::{SIGABRT, in_child, signal_from_child},
+    tests::{SIGABRT, in_child, run_in_child, signal_from_child},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -115,12 +115,18 @@ fn handlers_drop_events_of_the_other_kind() {
     let messages = Cell::new(0);
     let count_message = |_: Result<&Dictionary, _>| messages.set(messages.get() + 1);
     on_message(Event::Message(&dict), count_message);
-    on_message(Event::Peer(anonymous_listener()), count_message);
+    on_message(
+        Event::Peer(InactiveConnection::mach_service(MISSING)),
+        count_message,
+    );
     assert_eq!(messages.get(), 1);
 
     let peers = Cell::new(0);
     let count_peer = |_: Result<super::IncomingConnection, _>| peers.set(peers.get() + 1);
-    on_incoming(Event::Peer(anonymous_listener()), count_peer);
+    on_incoming(
+        Event::Peer(InactiveConnection::mach_service(MISSING)),
+        count_peer,
+    );
     on_incoming(Event::Message(&dict), count_peer);
     assert_eq!(peers.get(), 1);
 }
@@ -957,4 +963,79 @@ fn a_client_refused_by_its_listener_never_learns_its_peer() {
         (client.pid(), client.euid(), client.egid(), client.asid()),
         (None, None, None, None)
     );
+}
+
+#[test]
+fn an_endpoint_in_a_reply_connects_to_its_listener() {
+    let private = replying_listener();
+    let endpoint = private.endpoint();
+    let service = Listener::anonymous(move |peer| {
+        let Ok(peer) = peer else { return };
+        let endpoint = endpoint.clone();
+        peer.activate(move |_, message| {
+            if let Some(reply) = message.ok().and_then(Dictionary::create_reply) {
+                reply.insert(c"private", &endpoint).send();
+            }
+        })
+        .detach();
+    });
+
+    let client = PeerConnection::connect_endpoint(&service.endpoint(), |_, _| {});
+    let reply = client.send_message_with_reply_sync(message()).unwrap();
+    let Some(MessageRef::Endpoint(private_endpoint)) = reply.get(c"private") else {
+        panic!("expected an endpoint under \"private\"");
+    };
+
+    let private_client = PeerConnection::connect_endpoint(private_endpoint, |_, _| {});
+    let echo = private_client
+        .send_message_with_reply_sync(message())
+        .unwrap();
+    assert_eq!(echoed_hello(&echo), Some(b"hi".to_vec()));
+}
+
+#[test]
+fn dropping_an_anonymous_listener_ends_its_connections() {
+    let listener = replying_listener();
+    let endpoint = listener.endpoint();
+    let (tx, rx) = mpsc::channel();
+    let client = PeerConnection::connect_endpoint(&endpoint, move |_, message| {
+        let _ = tx.send(message.err().map(|error| error.kind()));
+    });
+    assert!(client.send_message_with_reply_sync(message()).is_ok());
+
+    let sender = client.sender();
+    drop(listener);
+    assert_eq!(
+        rx.recv_timeout(TIMEOUT).unwrap(),
+        Some(ErrorKind::ConnectionInterrupted)
+    );
+    assert!(sender.send_message(message()).is_ok());
+
+    // A request finds the listener gone and closes the connection
+    let error = client.send_message_with_reply_sync(message()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
+    assert_eq!(
+        rx.recv_timeout(TIMEOUT).unwrap(),
+        Some(ErrorKind::ConnectionInvalid)
+    );
+    assert!(sender.send_message(message()).is_err());
+
+    let later = PeerConnection::connect_endpoint(&endpoint, |_, _| {});
+    let error = later.send_message_with_reply_sync(message()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
+}
+
+#[test]
+fn a_mach_service_listener_makes_an_endpoint_without_checking_in() {
+    if !in_child() {
+        let status = run_in_child(
+            "connection::tests::a_mach_service_listener_makes_an_endpoint_without_checking_in",
+        );
+        assert!(status.success(), "{status:?}");
+        return;
+    }
+
+    let listener = Listener::listen(MISSING, |_| {});
+    let client = PeerConnection::connect_endpoint(&listener.endpoint(), |_, _| {});
+    let _ = client.send_message_with_reply_sync(message());
 }

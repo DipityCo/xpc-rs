@@ -20,7 +20,7 @@ use crate::{
 xpc_object! {
     /// An XPC object of any type.
     ///
-    /// Types without their own wrapper, such as endpoints, appear as `Object`.
+    /// Types without their own wrapper, such as shared memory, appear as `Object`.
     ///
     /// See also [Apple's
     /// documentation](https://developer.apple.com/documentation/xpc/xpc_object_t?language=objc).

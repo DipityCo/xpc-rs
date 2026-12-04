@@ -56,8 +56,8 @@ use futures_core::Stream;
 use crate::{
     connection::{self, IncomingConnection},
     error::Error,
-    low_level::InactiveConnection,
-    message::Dictionary,
+    low_level::{InactiveConnection, InactiveListener},
+    message::{Dictionary, Endpoint},
     rc::Retained,
 };
 
@@ -122,7 +122,7 @@ pub struct Reply {
     reply: oneshot::Receiver<Item>,
 }
 
-/// A listener on a Mach service, as an async stream of peer connections.
+/// A listener on a Mach service, or an anonymous one, as an async stream of peer connections.
 ///
 /// It yields each client that connects, or an error from the listener itself. An
 /// [`ErrorKind::ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid) is always the last
@@ -130,7 +130,7 @@ pub struct Reply {
 /// after it. Dropping it stops listening.
 #[derive(Debug)]
 pub struct Listener {
-    _listener: connection::Listener,
+    inner: connection::Listener,
     connections: UnboundedReceiver<Incoming>,
 }
 
@@ -163,6 +163,17 @@ impl PeerConnection {
         PeerConnectionBuilder {
             builder: connection::PeerConnection::builder(name),
         }
+    }
+
+    /// Connects to the listener behind `endpoint`. Each call makes a new connection.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_create_from_endpoint`](libxpc_sys::xpc_connection_create_from_endpoint).
+    #[doc(alias = "xpc_connection_create_from_endpoint")]
+    #[must_use]
+    #[inline]
+    pub fn connect_endpoint(endpoint: &Endpoint) -> Self {
+        Self::start(InactiveConnection::from_endpoint(endpoint))
     }
 
     /// Sends `dict` without waiting for it to be delivered.
@@ -329,7 +340,7 @@ impl Listener {
     where
         T: AsRef<CStr>,
     {
-        Self::start(InactiveConnection::mach_service_listener(name))
+        Self::start(InactiveListener::mach_service(name))
     }
 
     /// Returns a builder for a listener on the Mach service `name`, which can require each client
@@ -344,10 +355,34 @@ impl Listener {
         }
     }
 
-    fn start(inactive: InactiveConnection) -> Self {
+    /// Listens without a name. Clients connect through the listener's
+    /// [`endpoint`](Self::endpoint), which a message can carry to another process. Dropping it
+    /// affects its connections as [`connection::Listener::anonymous`] describes.
+    ///
+    /// This corresponds to [`xpc_connection_create`](libxpc_sys::xpc_connection_create) with a
+    /// null name.
+    #[doc(alias = "xpc_connection_create")]
+    #[inline]
+    #[must_use]
+    pub fn anonymous() -> Self {
+        Self::start(InactiveListener::anonymous())
+    }
+
+    /// Returns an endpoint that clients connect to this listener through, as
+    /// [`connection::Listener::endpoint`] does.
+    ///
+    /// This corresponds to [`xpc_endpoint_create`](libxpc_sys::xpc_endpoint_create).
+    #[doc(alias = "xpc_endpoint_create")]
+    #[must_use]
+    #[inline]
+    pub fn endpoint(&self) -> Retained<Endpoint> {
+        self.inner.endpoint()
+    }
+
+    fn start(inactive: InactiveListener) -> Self {
         let (handler, connections) = accept();
         Self {
-            _listener: connection::Listener::start(inactive, handler),
+            inner: connection::Listener::start(inactive, handler),
             connections,
         }
     }
@@ -457,7 +492,7 @@ impl<'a> ListenerBuilder<'a> {
     pub fn listen(self) -> io::Result<Listener> {
         let (handler, connections) = accept();
         Ok(Listener {
-            _listener: self.builder.listen(handler)?,
+            inner: self.builder.listen(handler)?,
             connections,
         })
     }
