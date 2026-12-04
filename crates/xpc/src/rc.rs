@@ -36,7 +36,32 @@ pub(crate) fn debug_assert_is<T: XpcObject>(obj: &Object) {
 
 /// An owned reference to an XPC object.
 ///
-/// Dropping it releases the reference.
+/// It owns one of libxpc's references to the object, and dropping it releases that reference.
+/// [`Clone`] and [`Retained::retain`] take another reference to the same object, so they're cheap
+/// and every handle sees the same value. [`Dictionary::copy`](crate::message::Dictionary::copy)
+/// makes an independent copy instead.
+///
+/// It derefs to `&T`, so every method of the object type works through it. Calling
+/// [`to_owned`](ToOwned::to_owned) on a `&T` makes a `Retained<T>` that outlives the borrow, such
+/// as a message kept after its handler returns.
+///
+/// It's [`Send`] and [`Sync`], so it can move to another thread or be shared with one. A built
+/// object doesn't change, because only a builder inserts, and the builder owns its object until
+/// `build` returns it.
+///
+/// # Examples
+///
+/// ```
+/// use std::thread;
+///
+/// use xpc::message::Dictionary;
+///
+/// let message = Dictionary::builder().insert_int64(c"width", 800).build();
+/// let shared = message.clone();
+/// let width = thread::spawn(move || shared.get_int64(c"width")).join().unwrap();
+/// assert_eq!(width, 800);
+/// assert_eq!(message.get_int64(c"width"), 800);
+/// ```
 #[doc(alias = "xpc_release")]
 pub struct Retained<T: XpcObject> {
     ptr: NonNull<T>,
