@@ -308,10 +308,11 @@ impl InactiveConnection {
         M: FnOnce(Retained<Connection>) -> F,
         F: Fn(&Connection, Event<'_>) + Send + Sync + 'static,
     {
+        // A panic here still drops `self`, which activates the connection before its last release
+        let handler = make_handler(self.conn.clone());
         let this = ManuallyDrop::new(self);
         // SAFETY: `this` is never dropped, so `conn` moves out exactly once
         let conn = unsafe { ptr::read(&raw const this.conn) };
-        let handler = make_handler(conn.clone());
         let handle = conn.clone();
         conn.set_event_handler(move |event| with_event(event, |event| handler(&handle, event)));
         conn.activate();
