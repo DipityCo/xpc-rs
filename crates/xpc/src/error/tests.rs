@@ -7,7 +7,7 @@ use super::{Error, ErrorKind};
 use crate::object::Object;
 
 #[test]
-fn kind_and_description_come_from_the_global() {
+fn kind_and_message_come_from_the_global() {
     for (global, kind) in [
         (
             (&raw const _xpc_error_connection_invalid).cast_mut().cast(),
@@ -28,7 +28,7 @@ fn kind_and_description_come_from_the_global() {
     ] {
         let error = unsafe { Error::from_global(Object::from_ptr(global)) };
         assert_eq!(error.kind(), kind);
-        assert!(!error.description().is_empty());
+        assert!(!error.message().is_empty());
     }
 }
 
@@ -42,11 +42,11 @@ fn unnamed_errors_are_other() {
 }
 
 #[test]
-fn errors_format_their_description() {
+fn errors_format_their_message() {
     let global = (&raw const _xpc_error_connection_invalid).cast_mut().cast();
     let error = unsafe { Error::from_global(Object::from_ptr(global)) };
-    assert_eq!(error.to_string(), error.description().to_str().unwrap());
-    assert!(format!("{error:?}").starts_with("Error { kind: ConnectionInvalid, description: "));
+    assert_eq!(error.to_string(), error.message().to_str().unwrap());
+    assert!(format!("{error:?}").starts_with("Error { kind: ConnectionInvalid, message: "));
 }
 
 #[cfg(feature = "stream")]
