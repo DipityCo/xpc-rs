@@ -240,7 +240,8 @@ impl ArrayBuilder {
         self
     }
 
-    /// Appends `value` as an XPC string.
+    /// Appends `value` as an XPC string. Runtime text needs a [`CString`](std::ffi::CString)
+    /// first, as the [module docs](crate::message#strings-and-keys) show.
     ///
     /// This corresponds to [`xpc_array_set_string`](libxpc_sys::xpc_array_set_string) with
     /// [`XPC_ARRAY_APPEND`](libxpc_sys::XPC_ARRAY_APPEND).
