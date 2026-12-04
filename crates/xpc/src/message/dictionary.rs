@@ -72,6 +72,9 @@ pub struct DictionaryBuilder {
 ///         })
 ///         .detach();
 /// });
+/// loop {
+///     std::thread::park();
+/// }
 /// ```
 #[derive(Debug)]
 #[must_use = "dropping a reply unsent answers the requester with `ConnectionInterrupted`"]
