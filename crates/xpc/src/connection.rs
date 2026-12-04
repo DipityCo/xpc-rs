@@ -373,13 +373,21 @@ impl Drop for Listener {
 
 /// A client connecting to a listener.
 ///
-/// [`IncomingConnection::activate`] accepts it, and dropping it rejects it.
+/// [`IncomingConnection::activate`] accepts it, and dropping it rejects it. Dropping the
+/// [`PeerConnection`] that `activate` returns cancels the client too.
 pub struct IncomingConnection {
     inactive: InactiveConnection,
 }
 
 impl IncomingConnection {
     /// Accepts the client, calling `handler` on XPC's queue for each message or error.
+    ///
+    /// The returned [`PeerConnection`] owns the client's connection, and dropping it cancels the
+    /// client. A listener's handler usually returns long before the client is done, so keep the
+    /// `PeerConnection`, or call [`detach`](PeerConnection::detach) so the connection lives until
+    /// the client closes it. `let _ = incoming.activate(…)` drops it at once. `handler` then never
+    /// runs, and the client's messages fail with
+    /// [`ConnectionInterrupted`](crate::error::ErrorKind::ConnectionInterrupted).
     ///
     /// This corresponds to
     /// [`xpc_connection_set_event_handler`](libxpc_sys::xpc_connection_set_event_handler) and
