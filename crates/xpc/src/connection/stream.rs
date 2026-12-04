@@ -130,6 +130,10 @@ pub struct Listener {
 impl PeerConnection {
     /// Connects to the Mach service `name`.
     ///
+    /// It never fails, and returns before libxpc looks up `name`. If no service has that name, the
+    /// stream yields [`ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid) soon after,
+    /// and every send fails with it. A request whose reply arrives shows the service is there.
+    ///
     /// This corresponds to
     /// [`xpc_connection_create_mach_service`](libxpc_sys::xpc_connection_create_mach_service).
     #[doc(alias = "xpc_connection_create_mach_service")]
@@ -237,6 +241,9 @@ impl Sender {
 impl Listener {
     /// Listens on the Mach service `name`. The process's launchd plist must list `name` under
     /// `MachServices`.
+    ///
+    /// It never fails. If the plist doesn't list `name`, the stream yields
+    /// [`ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid) at once.
     ///
     /// This corresponds to
     /// [`xpc_connection_create_mach_service`](libxpc_sys::xpc_connection_create_mach_service) with
