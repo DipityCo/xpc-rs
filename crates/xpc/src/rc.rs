@@ -15,8 +15,9 @@ use crate::object::Object;
 
 /// An XPC object type.
 ///
-/// It's sealed, so only this crate's object types implement it.
-pub trait XpcObject: sealed::Sealed + Sized {
+/// It's sealed, so only this crate's object types implement it. Every object type is `Sync`, so a
+/// borrowed object can cross threads.
+pub trait XpcObject: sealed::Sealed + Sized + Sync {
     /// Returns the object as an [`Object`].
     #[inline]
     fn as_object(&self) -> &Object {
@@ -183,18 +184,16 @@ impl<T: XpcObject + fmt::Display> fmt::Display for Retained<T> {
     }
 }
 
-// SAFETY: libxpc retains and releases objects atomically. Clones on different threads share one
-// object, which the `Sync` reasoning covers.
+// SAFETY: libxpc retains and releases objects atomically, and `XpcObject: Sync` covers clones on
+// different threads sharing one object.
 unsafe impl<T: XpcObject> Send for Retained<T> {}
 
-// SAFETY: libxpc objects allow concurrent reads. The crate mutates a shared object only to send,
-// copy or create a reply to a received message, and each of those takes that message's lock from
-// `Dictionary::lock`.
+// SAFETY: A `&Retained<T>` hands out only `&T`, which `XpcObject: Sync` lets threads share.
 unsafe impl<T: XpcObject> Sync for Retained<T> {}
 
 /// Defines the XPC object type `$name`. The type has no size, so `&$name` is the `xpc_object_t`
-/// itself. Its `PhantomData` marker makes the type `!Send`, `!Sync` and `!Unpin`, and [`Retained`]
-/// is the thread-safe owner.
+/// itself. The type is `Sync`, and its `PhantomData` marker makes it `!Send` and `!Unpin`, since a
+/// value never exists outside a reference.
 macro_rules! xpc_object {
     (@ty) => { None };
     (@ty $ty:ident) => { Some($crate::object::Ty::$ty) };
@@ -236,6 +235,13 @@ macro_rules! xpc_object {
         }
 
         impl $crate::rc::XpcObject for $name {}
+
+        // SAFETY: libxpc objects allow concurrent reads, and libxpc's connection calls are safe
+        // from several threads. A `&$name` to any other type only reads. The builders are the only
+        // code that inserts, and each owns the sole reference until `build` hands it out. A
+        // received message's reply state is the one shared state that changes. Sending the
+        // message and `Dictionary::create_reply` change it, and both take `Dictionary::lock`.
+        unsafe impl Sync for $name {}
 
         impl AsRef<$name> for $name {
             #[inline]
