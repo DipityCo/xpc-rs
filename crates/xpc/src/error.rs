@@ -75,14 +75,14 @@ impl Error {
         }
     }
 
-    /// Returns the description of the error, which [`Display`](fmt::Display) also prints.
+    /// Returns libxpc's message for the error, which [`Display`](fmt::Display) also prints.
     ///
     /// This corresponds to the
     /// [`XPC_ERROR_KEY_DESCRIPTION`](libxpc_sys::_xpc_error_key_description) key.
-    #[doc(alias = "XPC_ERROR_KEY_DESCRIPTION")]
+    #[doc(alias = "XPC_ERROR_KEY_DESCRIPTION", alias = "description")]
     #[inline]
     #[must_use]
-    pub fn description(&self) -> &'static CStr {
+    pub fn message(&self) -> &'static CStr {
         // SAFETY: Error objects are dictionaries, and a global one keeps its description forever
         unsafe {
             let ptr = xpc_dictionary_get_string(self.obj.as_ptr(), _xpc_error_key_description);
@@ -100,14 +100,14 @@ impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Error")
             .field("kind", &self.kind())
-            .field("description", &self.description())
+            .field("message", &self.message())
             .finish()
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.description().to_string_lossy())
+        f.write_str(&self.message().to_string_lossy())
     }
 }
 
