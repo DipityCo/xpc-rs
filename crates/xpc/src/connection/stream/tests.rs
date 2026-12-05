@@ -11,7 +11,7 @@ use crate::{
     connection,
     error::ErrorKind,
     low_level::anonymous_listener,
-    message::{Data, Dictionary, MessageRef},
+    message::{Data, Dictionary, ValueRef},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -226,7 +226,7 @@ fn stream_echo() {
     peer.send_message(&received);
 
     let echoed = block_on(client.next()).unwrap().unwrap();
-    let Some(MessageRef::Data(data)) = echoed.get(c"hello") else {
+    let Some(ValueRef::Data(data)) = echoed.get(c"hello") else {
         panic!("expected data under \"hello\"");
     };
     assert_eq!(data.as_slice(), b"hi");
@@ -251,7 +251,7 @@ fn stream_request_and_reply() {
         .send();
 
     let reply = block_on(reply).unwrap();
-    let Some(MessageRef::Data(data)) = reply.get(c"answer") else {
+    let Some(ValueRef::Data(data)) = reply.get(c"answer") else {
         panic!("expected data under \"answer\"");
     };
     assert_eq!(data.as_slice(), b"yes");
@@ -280,7 +280,7 @@ fn a_stream_sender_sends_while_another_task_reads() {
 
     let mut peer = block_on(service.next()).unwrap().unwrap();
     let message = block_on(peer.next()).unwrap().unwrap();
-    assert!(matches!(message.get(c"hello"), Some(MessageRef::Data(_))));
+    assert!(matches!(message.get(c"hello"), Some(ValueRef::Data(_))));
     let request = block_on(peer.next()).unwrap().unwrap();
     request
         .create_reply()
@@ -329,10 +329,7 @@ fn an_anonymous_stream_listener_serves_clients_through_its_endpoint() {
         .send();
 
     let reply = block_on(reply).unwrap();
-    assert!(matches!(
-        reply.get(c"echo"),
-        Some(MessageRef::Dictionary(_))
-    ));
+    assert!(matches!(reply.get(c"echo"), Some(ValueRef::Dictionary(_))));
 }
 
 #[test]

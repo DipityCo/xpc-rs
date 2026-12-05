@@ -22,7 +22,7 @@ use libxpc_sys::{
 use crate::{
     block::with_stack_applier_block,
     message::{
-        Array, Bool, Data, Date, Double, Fd, Int64, MessageRef, String, Uint64, Value,
+        Array, AsValue, Bool, Data, Date, Double, Fd, Int64, String, Uint64, ValueRef,
         debug_assert_not_connection,
     },
     object::{Object, non_null_or_abort},
@@ -133,8 +133,8 @@ impl Dictionary {
     #[doc(alias = "xpc_dictionary_get_value")]
     #[must_use]
     #[inline]
-    pub fn get(&self, key: &CStr) -> Option<MessageRef<'_>> {
-        self.get_object(key).map(MessageRef::from)
+    pub fn get(&self, key: &CStr) -> Option<ValueRef<'_>> {
+        self.get_object(key).map(ValueRef::from)
     }
 
     /// Returns the value for `key` as an [`Object`], or `None` if there is none.
@@ -269,7 +269,7 @@ impl Dictionary {
     /// collecting, and can stop early.
     ///
     /// ```
-    /// use xpc::message::{Dictionary, MessageRef};
+    /// use xpc::message::{Dictionary, ValueRef};
     ///
     /// let message = Dictionary::builder()
     ///     .insert_int64(c"width", 800)
@@ -278,7 +278,7 @@ impl Dictionary {
     ///
     /// let mut area = 1;
     /// for (_, value) in &message {
-    ///     if let MessageRef::Int64(n) = value {
+    ///     if let ValueRef::Int64(n) = value {
     ///         area *= n.value();
     ///     }
     /// }
@@ -308,7 +308,7 @@ impl Dictionary {
     /// ```
     /// use std::ops::ControlFlow;
     ///
-    /// use xpc::message::{Dictionary, MessageRef};
+    /// use xpc::message::{Dictionary, ValueRef};
     ///
     /// let sizes = Dictionary::builder()
     ///     .insert_int64(c"small", 10)
@@ -316,7 +316,7 @@ impl Dictionary {
     ///     .build();
     ///
     /// let large = sizes.try_for_each(|key, value| match value {
-    ///     MessageRef::Int64(n) if n.value() > 1000 => ControlFlow::Break(key),
+    ///     ValueRef::Int64(n) if n.value() > 1000 => ControlFlow::Break(key),
     ///     _ => ControlFlow::Continue(()),
     /// });
     /// assert_eq!(large, ControlFlow::Break(c"large"));
@@ -327,9 +327,9 @@ impl Dictionary {
     #[inline]
     pub fn try_for_each<'a, B, F>(&'a self, mut f: F) -> ControlFlow<B>
     where
-        F: FnMut(&'a CStr, MessageRef<'a>) -> ControlFlow<B>,
+        F: FnMut(&'a CStr, ValueRef<'a>) -> ControlFlow<B>,
     {
-        self.apply(|key, value| f(key, MessageRef::from(value)))
+        self.apply(|key, value| f(key, ValueRef::from(value)))
     }
 
     /// Calls `f` with each entry from inside `xpc_dictionary_apply`, stopping at a break or a
@@ -468,13 +468,13 @@ pub struct DictionaryIter<'a> {
 }
 
 impl<'a> Iterator for DictionaryIter<'a> {
-    type Item = (&'a CStr, MessageRef<'a>);
+    type Item = (&'a CStr, ValueRef<'a>);
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         self.entries
             .next()
-            .map(|(key, value)| (key, MessageRef::from(value)))
+            .map(|(key, value)| (key, ValueRef::from(value)))
     }
 
     #[inline]
@@ -488,7 +488,7 @@ impl ExactSizeIterator for DictionaryIter<'_> {}
 impl FusedIterator for DictionaryIter<'_> {}
 
 impl<'a> IntoIterator for &'a Dictionary {
-    type Item = (&'a CStr, MessageRef<'a>);
+    type Item = (&'a CStr, ValueRef<'a>);
     type IntoIter = DictionaryIter<'a>;
 
     #[inline]
@@ -498,7 +498,7 @@ impl<'a> IntoIterator for &'a Dictionary {
 }
 
 impl<'a> IntoIterator for &'a Retained<Dictionary> {
-    type Item = (&'a CStr, MessageRef<'a>);
+    type Item = (&'a CStr, ValueRef<'a>);
     type IntoIter = DictionaryIter<'a>;
 
     #[inline]
@@ -518,7 +518,7 @@ macro_rules! inserts {
         /// Panics in debug builds if `value` is a connection.
         #[doc(alias = "xpc_dictionary_set_value")]
         #[inline]
-        pub fn insert(mut self, key: &CStr, value: impl Value) -> Self {
+        pub fn insert(mut self, key: &CStr, value: impl AsValue) -> Self {
             self.set(key, value.as_object());
             self
         }
@@ -627,7 +627,7 @@ macro_rules! extend {
         /// # Panics
         ///
         /// Panics in debug builds if a value is a connection.
-        impl<K: AsRef<CStr>, V: Value> Extend<(K, V)> for $builder {
+        impl<K: AsRef<CStr>, V: AsValue> Extend<(K, V)> for $builder {
             #[inline]
             fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
                 for (key, value) in iter {
@@ -658,7 +658,7 @@ extend!(DictionaryBuilder, ReplyBuilder);
 /// # Panics
 ///
 /// Panics in debug builds if a value is a connection.
-impl<K: AsRef<CStr>, V: Value> FromIterator<(K, V)> for DictionaryBuilder {
+impl<K: AsRef<CStr>, V: AsValue> FromIterator<(K, V)> for DictionaryBuilder {
     #[inline]
     fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Self {
         let mut builder = Dictionary::builder();

@@ -6,7 +6,7 @@ use std::{
 
 use super::{Dictionary, DictionaryBuilder};
 use crate::{
-    message::{Data, Int64, MessageRef, String, tests::endpoint},
+    message::{Data, Int64, String, ValueRef, tests::endpoint},
     object::non_null_or_abort,
     rc::Retained,
     tests::{SIGABRT, in_child, signal_from_child},
@@ -26,13 +26,10 @@ fn lookups() {
     assert!(dict.contains_key(c"data"));
     assert!(!dict.contains_key(c"missing"));
     assert!(dict.get(c"missing").is_none());
-    assert!(matches!(dict.get(c"data"), Some(MessageRef::Data(d)) if d.as_slice() == b"hi"));
-    assert!(matches!(dict.get(c"name"), Some(MessageRef::String(s)) if s.to_str() == Ok("xpc")));
-    assert!(matches!(dict.get(c"int"), Some(MessageRef::Int64(i)) if i.value() == 7));
-    assert!(matches!(
-        dict.get(c"endpoint"),
-        Some(MessageRef::Endpoint(_))
-    ));
+    assert!(matches!(dict.get(c"data"), Some(ValueRef::Data(d)) if d.as_slice() == b"hi"));
+    assert!(matches!(dict.get(c"name"), Some(ValueRef::String(s)) if s.to_str() == Ok("xpc")));
+    assert!(matches!(dict.get(c"int"), Some(ValueRef::Int64(i)) if i.value() == 7));
+    assert!(matches!(dict.get(c"endpoint"), Some(ValueRef::Endpoint(_))));
     assert!(Dictionary::builder().build().is_empty());
     assert!(dict.create_reply().is_none());
 }
@@ -161,12 +158,12 @@ fn iteration_visits_every_entry() {
         .build();
     let iter = dict.iter();
     assert_eq!(iter.len(), 2);
-    let mut entries: Vec<_> = iter.map(|(key, value)| (key, value.to_message())).collect();
+    let mut entries: Vec<_> = iter.map(|(key, value)| (key, value.to_value())).collect();
     entries.sort_by_key(|(key, _)| *key);
     assert_eq!(entries[0].0, c"a");
-    assert!(matches!(&entries[0].1, crate::message::Message::Int64(n) if n.value() == 1));
+    assert!(matches!(&entries[0].1, crate::message::Value::Int64(n) if n.value() == 1));
     assert_eq!(entries[1].0, c"b");
-    assert!(matches!(&entries[1].1, crate::message::Message::String(s) if s.as_bytes() == b"x"));
+    assert!(matches!(&entries[1].1, crate::message::Value::String(s) if s.as_bytes() == b"x"));
     assert_eq!((&dict).into_iter().count(), 2);
     assert_eq!((&*dict).into_iter().count(), 2);
     assert_eq!(Dictionary::builder().build().iter().next(), None);
@@ -186,7 +183,7 @@ fn try_for_each_visits_every_entry_until_a_break() {
     let all = dict.try_for_each(|key, value| {
         // Reading the dictionary from inside the walk is fine
         assert!(dict.get(key).is_some());
-        if let MessageRef::Int64(n) = value {
+        if let ValueRef::Int64(n) = value {
             sum += n.value();
         }
         ControlFlow::<()>::Continue(())
