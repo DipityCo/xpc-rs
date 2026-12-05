@@ -9,7 +9,7 @@ use libxpc_sys::{
 
 use crate::{
     message::{
-        Bool, Data, Date, Dictionary, Double, Fd, Int64, MessageRef, String, Uint64, Value,
+        AsValue, Bool, Data, Date, Dictionary, Double, Fd, Int64, String, Uint64, ValueRef,
         debug_assert_not_connection,
     },
     object::Object,
@@ -82,8 +82,8 @@ impl Array {
     #[doc(alias = "xpc_array_get_value")]
     #[must_use]
     #[inline]
-    pub fn get(&self, index: usize) -> Option<MessageRef<'_>> {
-        self.get_object(index).map(MessageRef::from)
+    pub fn get(&self, index: usize) -> Option<ValueRef<'_>> {
+        self.get_object(index).map(ValueRef::from)
     }
 
     /// Returns the value at `index` as an [`Object`], or `None` if `index` is out of range.
@@ -226,13 +226,13 @@ impl Array {
     /// Returns an iterator over the values in order.
     ///
     /// ```
-    /// use xpc::message::{Array, MessageRef};
+    /// use xpc::message::{Array, ValueRef};
     ///
     /// let sizes = Array::builder().push_int64(800).push_int64(600).build();
     /// let total: i64 = sizes
     ///     .iter()
     ///     .filter_map(|value| match value {
-    ///         MessageRef::Int64(n) => Some(n.value()),
+    ///         ValueRef::Int64(n) => Some(n.value()),
     ///         _ => None,
     ///     })
     ///     .sum();
@@ -258,14 +258,14 @@ pub struct ArrayIter<'a> {
 }
 
 impl<'a> Iterator for ArrayIter<'a> {
-    type Item = MessageRef<'a>;
+    type Item = ValueRef<'a>;
 
     #[inline]
-    fn next(&mut self) -> Option<MessageRef<'a>> {
+    fn next(&mut self) -> Option<ValueRef<'a>> {
         let index = self.indices.next()?;
         // SAFETY: `indices` stays below the length, and nothing changes the array while it is
         // borrowed
-        Some(MessageRef::from(unsafe { self.array.get_unchecked(index) }))
+        Some(ValueRef::from(unsafe { self.array.get_unchecked(index) }))
     }
 
     #[inline]
@@ -280,7 +280,7 @@ impl DoubleEndedIterator for ArrayIter<'_> {
         let index = self.indices.next_back()?;
         // SAFETY: `indices` stays below the length, and nothing changes the array while it is
         // borrowed
-        Some(MessageRef::from(unsafe { self.array.get_unchecked(index) }))
+        Some(ValueRef::from(unsafe { self.array.get_unchecked(index) }))
     }
 }
 
@@ -289,7 +289,7 @@ impl ExactSizeIterator for ArrayIter<'_> {}
 impl FusedIterator for ArrayIter<'_> {}
 
 impl<'a> IntoIterator for &'a Array {
-    type Item = MessageRef<'a>;
+    type Item = ValueRef<'a>;
     type IntoIter = ArrayIter<'a>;
 
     #[inline]
@@ -299,7 +299,7 @@ impl<'a> IntoIterator for &'a Array {
 }
 
 impl<'a> IntoIterator for &'a Retained<Array> {
-    type Item = MessageRef<'a>;
+    type Item = ValueRef<'a>;
     type IntoIter = ArrayIter<'a>;
 
     #[inline]
@@ -337,7 +337,7 @@ impl ArrayBuilder {
     /// Panics in debug builds if `value` is a connection.
     #[doc(alias = "xpc_array_append_value")]
     #[inline]
-    pub fn push(mut self, value: impl Value) -> Self {
+    pub fn push(mut self, value: impl AsValue) -> Self {
         self.append(value.as_object());
         self
     }
@@ -425,7 +425,7 @@ impl ArrayBuilder {
 /// # Panics
 ///
 /// Panics in debug builds if a value is a connection.
-impl<V: Value> Extend<V> for ArrayBuilder {
+impl<V: AsValue> Extend<V> for ArrayBuilder {
     #[inline]
     fn extend<I: IntoIterator<Item = V>>(&mut self, iter: I) {
         for value in iter {
@@ -447,7 +447,7 @@ impl<V: Value> Extend<V> for ArrayBuilder {
 /// # Panics
 ///
 /// Panics in debug builds if a value is a connection.
-impl<V: Value> FromIterator<V> for ArrayBuilder {
+impl<V: AsValue> FromIterator<V> for ArrayBuilder {
     #[inline]
     fn from_iter<I: IntoIterator<Item = V>>(iter: I) -> Self {
         let mut builder = Array::builder();

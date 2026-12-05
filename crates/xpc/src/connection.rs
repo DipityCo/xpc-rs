@@ -67,7 +67,7 @@ impl PeerConnection {
     /// # Examples
     ///
     /// ```no_run
-    /// use xpc::{connection::PeerConnection, message::{Dictionary, MessageRef}};
+    /// use xpc::{connection::PeerConnection, message::{Dictionary, ValueRef}};
     ///
     /// let connection = PeerConnection::connect(c"com.example.echo", |_connection, message| match message {
     ///     Ok(dict) => println!("the service sent {dict:?}"),
@@ -81,7 +81,7 @@ impl PeerConnection {
     /// });
     ///
     /// if let Ok(reply) = connection.send_message_with_reply_sync(&request) {
-    ///     if let Some(MessageRef::Dictionary(echo)) = reply.get(c"echo") {
+    ///     if let Some(ValueRef::Dictionary(echo)) = reply.get(c"echo") {
     ///         assert_eq!(echo.get_string(c"hello"), Some(c"hi"));
     ///     }
     /// }

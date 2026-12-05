@@ -1,8 +1,8 @@
 use libxpc_sys::_xpc_error_connection_invalid;
 
 use super::{
-    Array, Bool, Data, Date, Dictionary, Double, Endpoint, Fd, Int64, Message, MessageRef, Null,
-    String, Uint64, Uuid,
+    Array, Bool, Data, Date, Dictionary, Double, Endpoint, Fd, Int64, Null, String, Uint64, Uuid,
+    Value, ValueRef,
 };
 use crate::{connection::Listener, object::Object, rc::Retained};
 
@@ -22,32 +22,29 @@ pub(crate) fn endpoint() -> Retained<Endpoint> {
 #[test]
 fn unwrapped_types_become_other() {
     let unwrapped = unwrapped();
-    let message = MessageRef::from(&*unwrapped);
-    assert!(matches!(message, MessageRef::Other(_)));
-    assert_eq!(message.as_object().type_name(), c"error");
-    assert!(matches!(Message::from(unwrapped), Message::Other(_)));
+    let value = ValueRef::from(&*unwrapped);
+    assert!(matches!(value, ValueRef::Other(_)));
+    assert_eq!(value.as_object().type_name(), c"error");
+    assert!(matches!(Value::from(unwrapped), Value::Other(_)));
 }
 
 #[test]
 fn endpoints_get_their_own_variant() {
     let endpoint: Retained<Object> = endpoint().into();
-    assert!(matches!(
-        MessageRef::from(&*endpoint),
-        MessageRef::Endpoint(_)
-    ));
+    assert!(matches!(ValueRef::from(&*endpoint), ValueRef::Endpoint(_)));
     assert_eq!(endpoint.type_name(), c"endpoint");
-    assert!(matches!(Message::from(endpoint), Message::Endpoint(_)));
+    assert!(matches!(Value::from(endpoint), Value::Endpoint(_)));
 }
 
 #[test]
 fn debug_shows_values() {
     assert_eq!(format!("{:?}", Int64::new(-3)), "Int64(-3)");
     assert_eq!(
-        format!("{:?}", MessageRef::from(&*Bool::new(true))),
+        format!("{:?}", ValueRef::from(&*Bool::new(true))),
         "Bool(true)"
     );
     assert_eq!(
-        format!("{:?}", Some(Message::from(Double::new(2.5)))),
+        format!("{:?}", Some(Value::from(Double::new(2.5)))),
         "Some(Double(2.5))"
     );
     assert_eq!(format!("{:?}", Null::new()), "Null");
@@ -63,17 +60,17 @@ fn debug_shows_values() {
         format!("{uuid:?}"),
         "Uuid(01234567-89ab-cdef-0123-456789abcdef)"
     );
-    assert_eq!(format!("{:?}", Message::from(endpoint())), "<endpoint>");
+    assert_eq!(format!("{:?}", Value::from(endpoint())), "<endpoint>");
 }
 
 #[test]
 fn wrapped_types_get_their_variant() {
     let data: Retained<Object> = Data::new(b"hi").into();
-    assert!(matches!(MessageRef::from(&*data), MessageRef::Data(d) if d.as_slice() == b"hi"));
-    assert!(matches!(Message::from(data), Message::Data(_)));
+    assert!(matches!(ValueRef::from(&*data), ValueRef::Data(d) if d.as_slice() == b"hi"));
+    assert!(matches!(Value::from(data), Value::Data(_)));
 
     let int: Retained<Object> = Int64::new(-7).into();
-    assert!(matches!(MessageRef::from(&*int), MessageRef::Int64(i) if i.value() == -7));
+    assert!(matches!(ValueRef::from(&*int), ValueRef::Int64(i) if i.value() == -7));
 }
 
 #[test]
@@ -98,17 +95,14 @@ fn every_variant_converts() {
         unwrapped(),
     ];
     for value in values {
-        let message = Message::from(value.clone());
-        let borrowed = MessageRef::from(&message);
-        assert_eq!(message.as_object().as_ptr(), value.as_ptr());
+        let owned = Value::from(value.clone());
+        let borrowed = ValueRef::from(&owned);
+        assert_eq!(owned.as_object().as_ptr(), value.as_ptr());
         assert_eq!(borrowed.as_object().as_ptr(), value.as_ptr());
-        assert_eq!(
-            MessageRef::from(&*value).as_object().as_ptr(),
-            value.as_ptr()
-        );
-        assert_ne!(format!("{message:?}"), "");
-        assert_eq!(borrowed.to_message().into_object().as_ptr(), value.as_ptr());
-        assert_eq!(Retained::<Object>::from(message).as_ptr(), value.as_ptr());
+        assert_eq!(ValueRef::from(&*value).as_object().as_ptr(), value.as_ptr());
+        assert_ne!(format!("{owned:?}"), "");
+        assert_eq!(borrowed.to_value().into_object().as_ptr(), value.as_ptr());
+        assert_eq!(Retained::<Object>::from(owned).as_ptr(), value.as_ptr());
     }
 }
 
@@ -130,19 +124,19 @@ fn objects_without_a_value_debug_as_their_description() {
 
 #[test]
 fn conversions_round_trip() {
-    let message = Message::from(Data::new(b"hi"));
-    let borrowed = MessageRef::from(&message);
+    let owned = Value::from(Data::new(b"hi"));
+    let borrowed = ValueRef::from(&owned);
     assert_eq!(borrowed.as_object().type_name(), c"data");
-    assert!(matches!(borrowed.to_message(), Message::Data(d) if d.as_slice() == b"hi"));
-    assert_eq!(message.as_object().type_name(), c"data");
+    assert!(matches!(borrowed.to_value(), Value::Data(d) if d.as_slice() == b"hi"));
+    assert_eq!(owned.as_object().type_name(), c"data");
     assert!(
-        Retained::<Object>::from(message.clone())
+        Retained::<Object>::from(owned.clone())
             .downcast::<Data>()
             .is_ok()
     );
     assert!(matches!(
-        MessageRef::from(&*unwrapped()).to_message(),
-        Message::Other(_)
+        ValueRef::from(&*unwrapped()).to_value(),
+        Value::Other(_)
     ));
 }
 
@@ -150,22 +144,22 @@ fn conversions_round_trip() {
 fn builders_take_every_kind_of_value() {
     let data = Data::new(b"hi");
     let unwrapped = unwrapped();
-    let message = Message::from(Data::new(b"m"));
+    let owned = Value::from(Data::new(b"m"));
     let array = Array::builder()
         .push(&data)
         .push(&*data)
         .push(data.clone())
         .push(&unwrapped)
-        .push(MessageRef::from(&message))
-        .push(message.clone())
+        .push(ValueRef::from(&owned))
+        .push(owned.clone())
         .build();
     assert_eq!(array.len(), 6);
     let dict = Dictionary::builder()
-        .insert(c"other", MessageRef::from(&*unwrapped))
-        .insert(c"message", message)
+        .insert(c"other", ValueRef::from(&*unwrapped))
+        .insert(c"value", owned)
         .build();
-    assert!(matches!(dict.get(c"other"), Some(MessageRef::Other(_))));
-    assert!(matches!(dict.get(c"message"), Some(MessageRef::Data(d)) if d.as_slice() == b"m"));
+    assert!(matches!(dict.get(c"other"), Some(ValueRef::Other(_))));
+    assert!(matches!(dict.get(c"value"), Some(ValueRef::Data(d)) if d.as_slice() == b"m"));
 }
 
 #[test]
@@ -174,9 +168,9 @@ fn values_compare_by_content() {
     assert_eq!(dict(1), dict(1));
     assert_ne!(dict(1), dict(2));
     assert_eq!(*dict(1), *dict(1));
-    assert_eq!(Message::from(dict(1)), Message::from(dict(1)));
-    assert_eq!(MessageRef::from(&*dict(1)), MessageRef::from(&*dict(1)));
-    assert_ne!(Message::from(Int64::new(1)), Message::from(Uint64::new(1)));
+    assert_eq!(Value::from(dict(1)), Value::from(dict(1)));
+    assert_eq!(ValueRef::from(&*dict(1)), ValueRef::from(&*dict(1)));
+    assert_ne!(Value::from(Int64::new(1)), Value::from(Uint64::new(1)));
 
     let nan = Double::new(f64::NAN);
     assert_ne!(nan, nan);
