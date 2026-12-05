@@ -1,0 +1,101 @@
+name: Release-plz
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Actions are pinned to commits, because the jobs below hold the crates.io token and the bot app's
+# token, and a tag can move
+
+jobs:
+  # Decides whether master's head commit came from a merged release PR that the release bot opened.
+  # It holds no secrets, so the crates.io token reaches the `release` job only for a release, not on
+  # every push. A bot's login is its app's slug plus `[bot]`, and slugs are unique.
+  release-check:
+    name: release check
+    if: github.repository_owner == 'DipityCo'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT_SLUG: ${{ vars.RELEASE_BOT_APP_SLUG }}
+        run: |
+          if [ -z "$BOT_SLUG" ]; then
+            echo "::error::The RELEASE_BOT_APP_SLUG variable isn't set"
+            exit 1
+          fi
+          prs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls")
+          release=$(jq --arg login "${BOT_SLUG}[bot]" '
+            any(.[]; .merged_at != null and .user.type == "Bot" and .user.login == $login
+              and (.head.ref | startswith("release-plz-")))' <<< "$prs")
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
+  # Publishes each package whose version isn't on crates.io yet, then tags it and makes a GitHub
+  # release. `release_always = false` makes release-plz check for a release PR too.
+  release:
+    name: release
+    needs: release-check
+    if: needs.release-check.outputs.release == 'true'
+    runs-on: macos-26
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: stable
+      - uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  # Opens or updates the release PR, which bumps versions and writes the changelogs. The bot app's
+  # token makes the app the PR's author, so CI runs on it and the maintainer can approve it. A PR
+  # from GITHUB_TOKEN would start no CI, so this job writes only with the app's token.
+  release-pr:
+    name: release PR
+    if: github.repository_owner == 'DipityCo'
+    runs-on: macos-26
+    permissions:
+      contents: read
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app-token
+        with:
+          app-id: ${{ vars.RELEASE_BOT_APP_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_APP_PRIVATE_KEY }}
+          # The org's bot app can hold more permissions than this job needs
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: stable
+      - uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
