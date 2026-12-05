@@ -648,7 +648,8 @@ fn reply(
     let pending = Pending::new(flow, conn);
     let (tx, reply) = oneshot::channel();
     let handler = move |message: Result<&Dictionary, Error>| {
-        let _pending = pending;
+        // Settles the count before the `Reply` resolves, so its owner never sees it pending
+        drop(pending);
         // Fails only once the `Reply` is gone, and then nobody wants the answer
         let _ = tx.send(message.map(Dictionary::to_owned));
     };
@@ -684,7 +685,8 @@ fn barrier(flow: &Arc<Flow>, conn: &Connection) -> (impl FnOnce() + Send + 'stat
     let pending = Pending::new(flow, conn);
     let (tx, done) = oneshot::channel();
     let handler = move || {
-        let _pending = pending;
+        // Settles the count before the `Barrier` resolves, so its owner never sees it pending
+        drop(pending);
         // Fails only once the `Barrier` is gone, and then nobody is waiting
         let _ = tx.send(());
     };
