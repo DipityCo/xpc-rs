@@ -1,0 +1,4 @@
+[workspace]
+# The default publishes any version missing from crates.io on every push to master. Later pushes
+# don't retry a failed release, so re-run the failed release job once its cause is fixed.
+release_always = false
