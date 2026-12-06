@@ -242,6 +242,16 @@ impl PeerConnection {
         Self::start(InactiveConnection::from_endpoint(endpoint))
     }
 
+    /// Returns a builder for a connection to the listener behind `endpoint`, which can require the
+    /// listener's process to satisfy a code-signing requirement, as
+    /// [`connection::PeerConnection::endpoint_builder`] does.
+    #[inline]
+    pub fn endpoint_builder(endpoint: &Endpoint) -> EndpointConnectionBuilder<'_> {
+        EndpointConnectionBuilder {
+            builder: connection::PeerConnection::endpoint_builder(endpoint),
+        }
+    }
+
     /// Sends `dict` without waiting for it to be delivered.
     ///
     /// This corresponds to
@@ -487,6 +497,15 @@ impl Listener {
         }
     }
 
+    /// Returns a builder for an anonymous listener, which can require each client to satisfy a
+    /// code-signing requirement, as [`connection::Listener::anonymous_builder`] does.
+    #[inline]
+    pub fn anonymous_builder() -> ListenerBuilder<'static> {
+        ListenerBuilder {
+            builder: connection::Listener::anonymous_builder(),
+        }
+    }
+
     /// Listens without a name. Clients connect through the listener's
     /// [`endpoint`](Self::endpoint), which a message can carry to another process. Dropping it
     /// affects its connections as [`connection::Listener::anonymous`] describes.
@@ -618,7 +637,60 @@ impl<'a> PeerConnectionBuilder<'a> {
     }
 }
 
-/// A builder for a [`Listener`] on a Mach service, from [`Listener::builder`].
+/// A builder for a [`PeerConnection`] through an endpoint, from
+/// [`PeerConnection::endpoint_builder`].
+///
+/// It mirrors [`connection::EndpointConnectionBuilder`].
+#[derive(Clone, Copy, Debug)]
+#[must_use = "a builder does nothing until it connects"]
+pub struct EndpointConnectionBuilder<'a> {
+    builder: connection::EndpointConnectionBuilder<'a>,
+}
+
+impl<'a> EndpointConnectionBuilder<'a> {
+    /// Requires the listener's process to satisfy the code-signing `requirement`, as
+    /// [`connection::EndpointConnectionBuilder::peer_requirement`] does. A message or reply that
+    /// fails it arrives as an
+    /// [`ErrorKind::PeerCodeSigningRequirement`](crate::error::ErrorKind::PeerCodeSigningRequirement)
+    /// error.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_set_peer_code_signing_requirement`](libxpc_sys::xpc_connection_set_peer_code_signing_requirement).
+    #[doc(alias = "xpc_connection_set_peer_code_signing_requirement")]
+    #[inline]
+    pub fn peer_requirement<T>(self, requirement: &'a T) -> Self
+    where
+        T: AsRef<CStr> + ?Sized,
+    {
+        Self {
+            builder: self.builder.peer_requirement(requirement),
+        }
+    }
+
+    /// Connects, as [`PeerConnection::connect_endpoint`] does.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_create_from_endpoint`](libxpc_sys::xpc_connection_create_from_endpoint).
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc can't parse the code-signing
+    /// requirement.
+    #[doc(alias = "xpc_connection_create_from_endpoint")]
+    #[inline]
+    pub fn connect(self) -> io::Result<PeerConnection> {
+        let flow = Arc::default();
+        let (handler, messages) = forward(Arc::clone(&flow));
+        Ok(PeerConnection {
+            connection: self.builder.connect(handler)?,
+            messages,
+            flow,
+        })
+    }
+}
+
+/// A builder for a [`Listener`], from [`Listener::builder`] for a Mach service or
+/// [`Listener::anonymous_builder`].
 ///
 /// It mirrors [`connection::ListenerBuilder`].
 #[derive(Clone, Copy, Debug)]
@@ -645,11 +717,13 @@ impl<'a> ListenerBuilder<'a> {
         }
     }
 
-    /// Listens, as [`Listener::listen`] does.
+    /// Listens, as [`Listener::listen`] or [`Listener::anonymous`] does.
     ///
     /// This corresponds to
     /// [`xpc_connection_create_mach_service`](libxpc_sys::xpc_connection_create_mach_service) with
-    /// [`XPC_CONNECTION_MACH_SERVICE_LISTENER`](libxpc_sys::XPC_CONNECTION_MACH_SERVICE_LISTENER).
+    /// [`XPC_CONNECTION_MACH_SERVICE_LISTENER`](libxpc_sys::XPC_CONNECTION_MACH_SERVICE_LISTENER),
+    /// or to [`xpc_connection_create`](libxpc_sys::xpc_connection_create) for an anonymous
+    /// listener.
     ///
     /// # Errors
     ///
