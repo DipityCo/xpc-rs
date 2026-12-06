@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     env,
     os::unix::process::ExitStatusExt,
     process::{Command, ExitStatus},
@@ -70,3 +71,83 @@ const _: () = {
 
     generic::<Object>();
 };
+
+/// The oldest macOS the crate supports, as the crate docs state.
+const OLDEST_MACOS: (u32, u32) = (15, 0);
+
+/// Fails if this binary imports a libxpc function or static newer than [`OLDEST_MACOS`], which
+/// would build here and fail to load on an older macOS. The coverage gate makes the tests reach
+/// every library path, so this binary imports every symbol the library can.
+#[test]
+fn imported_libxpc_symbols_exist_on_the_oldest_supported_macos() {
+    let introduced = introduced_versions(include_str!("../../libxpc-sys/src/bindings.rs"));
+    let nm = Command::new("nm")
+        .args(["-u", "-j"])
+        .arg(env::current_exe().unwrap())
+        .output()
+        .unwrap();
+    assert!(nm.status.success(), "{nm:?}");
+    let symbols = String::from_utf8(nm.stdout).unwrap();
+    let imported: HashMap<_, _> = symbols
+        .lines()
+        .filter_map(|symbol| symbol.strip_prefix('_'))
+        .filter_map(|name| Some((name, *introduced.get(name)?)))
+        .collect();
+    assert!(
+        imported.contains_key("xpc_connection_create"),
+        "found no libxpc imports in {symbols}"
+    );
+
+    let mut too_new: Vec<_> = imported
+        .into_iter()
+        .filter(|(_, version)| version.is_none_or(|version| version > OLDEST_MACOS))
+        .collect();
+    too_new.sort_unstable();
+    let (major, minor) = OLDEST_MACOS;
+    assert!(
+        too_new.is_empty(),
+        "newer than macOS {major}.{minor}: {too_new:?}"
+    );
+}
+
+/// Maps each function and static in the bindings to the macOS release that introduced it, or to
+/// `None` when the SDK headers give no availability.
+fn introduced_versions(bindings: &str) -> HashMap<&str, Option<(u32, u32)>> {
+    let mut versions = HashMap::new();
+    let mut docs = Vec::new();
+    for line in bindings.lines().map(str::trim) {
+        if line.starts_with("#[doc") {
+            docs.push(line);
+            continue;
+        }
+        let name = line
+            .strip_prefix("pub fn ")
+            .or_else(|| line.strip_prefix("pub static "))
+            .and_then(|rest| rest.split(['(', ':']).next());
+        if let Some(name) = name {
+            versions.insert(name, introduced(&docs));
+        }
+        docs.clear();
+    }
+    versions
+}
+
+/// Reads the release from an item's docs. The generator leaves out availability at or below
+/// macOS 10.12, the oldest release Rust supports.
+fn introduced(docs: &[&str]) -> Option<(u32, u32)> {
+    if docs
+        .iter()
+        .any(|doc| doc.contains("give no macOS availability"))
+    {
+        return None;
+    }
+    let Some(version) = docs
+        .iter()
+        .find_map(|doc| doc.split("Available on macOS ").nth(1))
+    else {
+        return Some((10, 12));
+    };
+    let (major, rest) = version.split_once('.')?;
+    let minor = rest.split(' ').next()?;
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
