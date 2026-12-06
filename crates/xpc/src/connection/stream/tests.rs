@@ -64,6 +64,12 @@ fn missing_mach_services_report_invalid() {
     let error = block_on(service.next()).unwrap().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
     assert!(block_on(service.next()).is_none());
+    assert_eq!(service.name(), Some(MISSING));
+    assert!(service.invalidation_reason().is_some());
+
+    let anonymous = Listener::anonymous();
+    assert_eq!(anonymous.name(), None);
+    assert_eq!(anonymous.invalidation_reason(), None);
 }
 
 #[test]

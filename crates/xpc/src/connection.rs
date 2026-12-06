@@ -724,6 +724,31 @@ impl Listener {
         self.conn.endpoint()
     }
 
+    /// Returns the name of the Mach service the listener listens on, or `None` for an anonymous
+    /// listener.
+    ///
+    /// This corresponds to [`xpc_connection_get_name`](libxpc_sys::xpc_connection_get_name).
+    #[doc(alias = "xpc_connection_get_name")]
+    #[must_use]
+    #[inline]
+    pub fn name(&self) -> Option<&CStr> {
+        self.conn.name()
+    }
+
+    /// Returns a description of why the listener was invalidated, or `None` while it is valid, as
+    /// [`PeerConnection::invalidation_reason`] does. Read it once the handler gets
+    /// [`ErrorKind::ConnectionInvalid`], for example to log that the launchd plist doesn't list the
+    /// name.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_copy_invalidation_reason`](libxpc_sys::xpc_connection_copy_invalidation_reason).
+    #[doc(alias = "xpc_connection_copy_invalidation_reason")]
+    #[must_use]
+    #[inline]
+    pub fn invalidation_reason(&self) -> Option<CString> {
+        self.conn.invalidation_reason()
+    }
+
     pub(crate) fn start<F>(inactive: InactiveListener, mut handler: F) -> Self
     where
         F: FnMut(Result<IncomingConnection, Error>) + Send + 'static,

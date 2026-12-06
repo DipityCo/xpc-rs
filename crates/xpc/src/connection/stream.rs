@@ -510,6 +510,30 @@ impl Listener {
         self.inner.endpoint()
     }
 
+    /// Returns the name of the Mach service the listener listens on, or `None` for an anonymous
+    /// listener.
+    ///
+    /// This corresponds to [`xpc_connection_get_name`](libxpc_sys::xpc_connection_get_name).
+    #[doc(alias = "xpc_connection_get_name")]
+    #[must_use]
+    #[inline]
+    pub fn name(&self) -> Option<&CStr> {
+        self.inner.name()
+    }
+
+    /// Returns a description of why the listener was invalidated, or `None` while it is valid, as
+    /// [`connection::Listener::invalidation_reason`] does. Read it once the stream yields
+    /// [`ErrorKind::ConnectionInvalid`](crate::error::ErrorKind::ConnectionInvalid).
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_copy_invalidation_reason`](libxpc_sys::xpc_connection_copy_invalidation_reason).
+    #[doc(alias = "xpc_connection_copy_invalidation_reason")]
+    #[must_use]
+    #[inline]
+    pub fn invalidation_reason(&self) -> Option<CString> {
+        self.inner.invalidation_reason()
+    }
+
     fn start(inactive: InactiveListener) -> Self {
         let flow = Arc::<Flow>::default();
         let handler_flow = Arc::clone(&flow);
