@@ -10,13 +10,13 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
-# Actions are pinned to commits, because the jobs below hold the crates.io token and the bot app's
-# token, and a tag can move
+# Actions are pinned to commits, because the jobs below can publish to crates.io and push with the
+# bot app's token, and a tag can move
 
 jobs:
   # Decides whether the push merged a release PR that the release bot opened. It checks every commit
   # in the push, because a merge queue can land the release PR behind another one. It holds no
-  # secrets, so the crates.io token reaches the `release` job only for a release, not on every push.
+  # secrets, so the `release` job can publish only for a release, not on every push.
   # A bot's login is its app's slug plus `[bot]`, and slugs are unique.
   release-check:
     name: release check
@@ -69,7 +69,8 @@ jobs:
 
   # Publishes each package whose version isn't on crates.io yet, then tags it and makes a GitHub
   # release. It checks out the release PR's last commit, so PRs that land after it in the same push
-  # aren't released.
+  # aren't released. release-plz exchanges the job's OIDC token for a short-lived crates.io token,
+  # which crates.io issues only to this workflow in this repository.
   release:
     name: release
     needs: release-check
@@ -78,6 +79,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: read
+      id-token: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -92,7 +94,6 @@ jobs:
           command: release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   # Opens or updates the release PR, which bumps versions and writes the changelogs. The bot app's
   # token makes the app the PR's author, so CI runs on it and the maintainer can approve it. A PR
