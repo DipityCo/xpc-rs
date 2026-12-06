@@ -73,25 +73,30 @@ fn stored_defaults_in_arrays_differ_from_missing_values() {
 fn nested_values_and_file_descriptors_in_arrays() {
     use std::{fs::File, os::fd::AsFd};
 
-    use crate::message::{Dictionary, Fd};
+    use crate::message::{Dictionary, Fd, tests::endpoint};
 
     let file = File::open("/dev/null").unwrap();
+    let endpoint = endpoint();
     let array = Array::builder()
         .push(Dictionary::builder().insert_int64(c"n", 1).build())
         .push(Array::builder().push_int64(2).build())
         .push(Fd::new(file.as_fd()).unwrap())
+        .push(&endpoint)
         .build();
 
     assert_eq!(array.get_dictionary(0).unwrap().get_int64(c"n"), Some(1));
     assert_eq!(array.get_array(1).unwrap().get_int64(0), Some(2));
     assert!(array.get_fd(2).unwrap().dup().is_ok());
+    assert_eq!(array.get_endpoint(3), Some(&*endpoint));
 
     assert!(array.get_dictionary(1).is_none());
-    assert!(array.get_array(3).is_none());
+    assert!(array.get_array(4).is_none());
     assert!(array.get_fd(0).is_none());
-    assert!(array.get_dictionary(3).is_none());
+    assert!(array.get_dictionary(4).is_none());
     assert!(array.get_array(0).is_none());
-    assert!(array.get_fd(3).is_none());
+    assert!(array.get_fd(4).is_none());
+    assert!(array.get_endpoint(2).is_none());
+    assert!(array.get_endpoint(4).is_none());
 }
 
 #[cfg(debug_assertions)]

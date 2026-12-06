@@ -89,18 +89,21 @@ fn nested_values_and_file_descriptors() {
     use crate::message::{Array, Fd};
 
     let file = File::open("/dev/null").unwrap();
+    let endpoint = endpoint();
     let inner = Dictionary::builder().insert_int64(c"n", 1).build();
     let list = Array::builder().push_int64(2).build();
     let dict = Dictionary::builder()
         .insert(c"inner", &inner)
         .insert(c"list", &list)
         .insert(c"fd", Fd::new(file.as_fd()).unwrap())
+        .insert(c"endpoint", &endpoint)
         .build();
 
     let inner = dict.get_dictionary(c"inner").unwrap();
     assert_eq!(inner.get_int64(c"n"), Some(1));
     assert_eq!(dict.get_array(c"list").unwrap().get_int64(0), Some(2));
     assert!(dict.get_fd(c"fd").unwrap().dup().is_ok());
+    assert_eq!(dict.get_endpoint(c"endpoint"), Some(&*endpoint));
 
     assert!(dict.get_dictionary(c"list").is_none());
     assert!(dict.get_array(c"missing").is_none());
@@ -108,6 +111,8 @@ fn nested_values_and_file_descriptors() {
     assert!(dict.get_dictionary(c"missing").is_none());
     assert!(dict.get_array(c"inner").is_none());
     assert!(dict.get_fd(c"missing").is_none());
+    assert!(dict.get_endpoint(c"fd").is_none());
+    assert!(dict.get_endpoint(c"missing").is_none());
 }
 
 #[test]
