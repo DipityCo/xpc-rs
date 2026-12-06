@@ -70,17 +70,24 @@ jobs:
   # Publishes each package whose version isn't on crates.io yet, then tags it and makes a GitHub
   # release. It checks out the release PR's last commit, so PRs that land after it in the same push
   # aren't released. release-plz exchanges the job's OIDC token for a short-lived crates.io token,
-  # which crates.io issues only to this workflow in this repository.
+  # which crates.io issues only to this workflow in this repository. The bot app's token creates
+  # the tags and GitHub releases, so they're attributed to the bot.
   release:
     name: release
     needs: release-check
     if: needs.release-check.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      pull-requests: read
+      contents: read
       id-token: write
     steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app-token
+        with:
+          client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: read
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ needs.release-check.outputs.sha }}
@@ -93,7 +100,7 @@ jobs:
         with:
           command: release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
 
   # Opens or updates the release PR, which bumps versions and writes the changelogs. The bot app's
   # token makes the app the PR's author, so CI runs on it and the maintainer can approve it. A PR
