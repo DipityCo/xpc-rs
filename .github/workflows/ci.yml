@@ -97,17 +97,33 @@ jobs:
           - os: macos-15-intel
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
+    # Stable accepts these nightly flags with RUSTC_BOOTSTRAP. They're env vars so that rust-cache
+    # hashes them into its key. Without the link arg, the Intel leg stays unsigned, so CI also runs
+    # the tests' branch for an unsigned process.
+    env:
+      RUSTC_BOOTSTRAP: 1
+      CARGO_UNSTABLE_BUILD_STD: std
+      RUSTFLAGS: -Zsanitizer=thread
+      CARGO_TARGET_DIR: target-tsan
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@nightly
+      - run: echo "RUSTUP_VERSION=$(rustup --version 2>/dev/null)" >> "$GITHUB_ENV"
+      # Build-std compiles std from the toolchain's sources, which Cargo rebuilds whenever they're
+      # newer than the build. So the toolchain is cached with the target dir, and restored before
+      # the install, which then finds it current and leaves its files alone. rust-cache prunes the
+      # workspace's `target` before saving, even with `cache-targets` off, so the build goes to
+      # `target-tsan`.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          cache-directories: |
+            ~/.rustup/toolchains/stable-${{ matrix.target }}
+            ~/.rustup/update-hashes/stable-${{ matrix.target }}
+            target-tsan
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: rust-src
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test -Zbuild-std --target ${{ matrix.target }} -p xpc --lib
-        # Without the link arg, the Intel leg stays unsigned, so CI also runs the tests' branch for
-        # an unsigned process
-        env:
-          RUSTFLAGS: -Zsanitizer=thread
+      - run: cargo test --target ${{ matrix.target }} -p xpc --lib
 
   # docs.rs builds with nightly, `--cfg docsrs` and each target in the crates' metadata, so the
   # `doc_cfg` path compiles only there
