@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     error::ErrorKind,
-    message::{Dictionary, Int64},
+    message::{Array, Dictionary, Int64, ValueRef, lock_received},
     object::Object,
     tests::{in_child, run_in_child},
 };
@@ -336,6 +336,50 @@ fn debug_of_a_received_message_races_its_reply_safely() {
                         scope.spawn(|| {
                             barrier.wait();
                             assert!(format!("{message:?}").contains("transaction"));
+                        });
+                        scope.spawn(|| {
+                            barrier.wait();
+                            if let Some(reply) = message.create_reply() {
+                                reply.insert_bool(c"replied", true).send();
+                            }
+                        });
+                    });
+                }
+            });
+        }
+    });
+    let client = connect_to(&listener).activate(|_, _| {});
+
+    for n in 0..RACE_ROUNDS {
+        let reply = client
+            .send_message_with_reply_sync(Dictionary::builder().insert_int64(c"n", n).build())
+            .unwrap();
+        assert_eq!(reply.get_bool(c"replied"), Some(true));
+    }
+    client.cancel();
+    listener.cancel();
+}
+
+#[test]
+fn debug_of_a_container_locks_the_received_messages_in_it() {
+    let listener = anonymous_listener().activate(|_, event| {
+        if let Event::Peer(peer) = event {
+            let _ = peer.activate(|_, event| {
+                if let Event::Message(message) = event {
+                    let message = message.to_owned();
+                    // Holding the message twice checks that its lock is taken once
+                    let list = Array::builder().push(&message).push_int64(1).build();
+                    let container = Dictionary::builder()
+                        .insert(c"message", &message)
+                        .insert(c"list", &list)
+                        .build();
+                    assert_eq!(lock_received(ValueRef::from(&*list)).len(), 1);
+                    assert_eq!(lock_received(ValueRef::from(&*container)).len(), 1);
+                    let barrier = SpinBarrier::new(2);
+                    thread::scope(|scope| {
+                        scope.spawn(|| {
+                            barrier.wait();
+                            assert!(format!("{container:?}").contains("transaction"));
                         });
                         scope.spawn(|| {
                             barrier.wait();

@@ -53,9 +53,9 @@ xpc_object! {
 
 /// Sending a received message, or creating its reply, ends the message's transaction and takes its
 /// reply port inside libxpc, so two threads doing either to one message at once crash libxpc or
-/// answer the request twice. Each of these calls takes the lock that the message's address picks,
-/// and so does `Debug`, because libxpc's description prints that state. `xpc_copy` reads none of
-/// it and takes no lock.
+/// answer the request twice. Each of these calls takes the lock that the message's address picks.
+/// `Debug` takes the lock of every received message it describes, nested ones included, because
+/// libxpc's description prints that state. `xpc_copy` reads none of it and takes no lock.
 static RECEIVED_LOCKS: [UnfairLock; 64] = [const { UnfairLock(UnsafeCell::new(0)) }; 64];
 
 /// A builder for a [`Dictionary`].
@@ -431,13 +431,43 @@ impl Dictionary {
             self.is_received(),
             "only a received message takes a stripe lock"
         );
-        let lock = &RECEIVED_LOCKS[self.as_ptr() as usize / 16 % RECEIVED_LOCKS.len()];
-        // SAFETY: The lock is a live static, and the guard unlocks it on this thread
-        unsafe { os_unfair_lock_lock(lock.0.get()) };
-        ReceivedLock {
-            lock,
-            _not_send: PhantomData,
+        ReceivedLock::new(self.stripe())
+    }
+
+    /// Returns the index of the lock in `RECEIVED_LOCKS` that the message's address picks.
+    #[inline]
+    fn stripe(&self) -> usize {
+        self.as_ptr() as usize / 16 % RECEIVED_LOCKS.len()
+    }
+}
+
+/// Locks every received message in `value`, including those nested in dictionaries and arrays.
+/// It takes the locks in index order and each one once, so two callers can't deadlock and no
+/// caller locks a stripe twice.
+pub(crate) fn lock_received(value: ValueRef<'_>) -> Vec<ReceivedLock> {
+    let mut stripes = Vec::new();
+    received_stripes(value, &mut stripes);
+    stripes.sort_unstable();
+    stripes.dedup();
+    stripes.into_iter().map(ReceivedLock::new).collect()
+}
+
+fn received_stripes(value: ValueRef<'_>, stripes: &mut Vec<usize>) {
+    match value {
+        ValueRef::Dictionary(dict) => {
+            if dict.is_received() {
+                stripes.push(dict.stripe());
+            }
+            for (_, value) in dict {
+                received_stripes(value, stripes);
+            }
         }
+        ValueRef::Array(array) => {
+            for value in array {
+                received_stripes(value, stripes);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -703,6 +733,19 @@ unsafe impl Sync for UnfairLock {}
 pub(crate) struct ReceivedLock {
     lock: &'static UnfairLock,
     _not_send: PhantomData<*const ()>,
+}
+
+impl ReceivedLock {
+    #[inline]
+    fn new(stripe: usize) -> Self {
+        let lock = &RECEIVED_LOCKS[stripe];
+        // SAFETY: The lock is a live static, and the guard unlocks it on this thread
+        unsafe { os_unfair_lock_lock(lock.0.get()) };
+        Self {
+            lock,
+            _not_send: PhantomData,
+        }
+    }
 }
 
 impl Drop for ReceivedLock {
