@@ -160,6 +160,32 @@ impl PeerConnection {
         Self::start(InactiveConnection::from_endpoint(endpoint), handler)
     }
 
+    /// Returns a builder for a connection to the listener behind `endpoint`, which can require the
+    /// listener's process to satisfy a code-signing requirement.
+    ///
+    /// Any process can send an endpoint, and one that arrives in a message can lead to any
+    /// listener. [`peer_requirement`](EndpointConnectionBuilder::peer_requirement) checks the code
+    /// signature of what the listener sends, as it does for a Mach service.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xpc::connection::{Listener, PeerConnection};
+    ///
+    /// let listener = Listener::anonymous(|_| {});
+    /// let connection = PeerConnection::endpoint_builder(&listener.endpoint())
+    ///     .peer_requirement(c"anchor apple generic and certificate leaf[subject.OU] = \"TEAMID\"")
+    ///     .connect(|_connection, message| println!("{message:?}"))?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[inline]
+    pub fn endpoint_builder(endpoint: &Endpoint) -> EndpointConnectionBuilder<'_> {
+        EndpointConnectionBuilder {
+            endpoint,
+            requirement: None,
+        }
+    }
+
     pub(crate) fn start<F>(inactive: InactiveConnection, mut handler: F) -> Self
     where
         F: FnMut(&PeerConnection, Result<&Dictionary, Error>) + Send + 'static,
@@ -647,7 +673,35 @@ impl Listener {
         T: AsRef<CStr> + ?Sized,
     {
         ListenerBuilder {
-            name: name.as_ref(),
+            name: Some(name.as_ref()),
+            requirement: None,
+        }
+    }
+
+    /// Returns a builder for an anonymous listener, which can require each client to satisfy a
+    /// code-signing requirement, as [`builder`](Self::builder) does for a Mach service.
+    ///
+    /// Any process that holds the listener's endpoint can connect, including one that got it
+    /// passed on from the process it was sent to.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xpc::connection::Listener;
+    ///
+    /// let listener = Listener::anonymous_builder()
+    ///     .peer_requirement(c"anchor apple generic and certificate leaf[subject.OU] = \"TEAMID\"")
+    ///     .listen(|incoming| {
+    ///         let Ok(incoming) = incoming else { return };
+    ///         incoming.activate(|_connection, message| println!("{message:?}")).detach();
+    ///     })?;
+    /// let _endpoint = listener.endpoint();
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[inline]
+    pub fn anonymous_builder() -> ListenerBuilder<'static> {
+        ListenerBuilder {
+            name: None,
             requirement: None,
         }
     }
@@ -954,11 +1008,66 @@ impl<'a> PeerConnectionBuilder<'a> {
     }
 }
 
-/// A builder for a [`Listener`] on a Mach service, from [`Listener::builder`].
+/// A builder for a [`PeerConnection`] through an endpoint, from
+/// [`PeerConnection::endpoint_builder`].
+#[derive(Clone, Copy, Debug)]
+#[must_use = "a builder does nothing until it connects"]
+pub struct EndpointConnectionBuilder<'a> {
+    endpoint: &'a Endpoint,
+    requirement: Option<&'a CStr>,
+}
+
+impl<'a> EndpointConnectionBuilder<'a> {
+    /// Requires the listener's process to satisfy the code-signing `requirement`, as
+    /// [`PeerConnectionBuilder::peer_requirement`] does for a service.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_set_peer_code_signing_requirement`](libxpc_sys::xpc_connection_set_peer_code_signing_requirement).
+    #[doc(alias = "xpc_connection_set_peer_code_signing_requirement")]
+    #[inline]
+    pub fn peer_requirement<T>(mut self, requirement: &'a T) -> Self
+    where
+        T: AsRef<CStr> + ?Sized,
+    {
+        self.requirement = Some(requirement.as_ref());
+        self
+    }
+
+    /// Connects, calling `handler` on XPC's queue for each message or error, as
+    /// [`PeerConnection::connect_endpoint`] does.
+    ///
+    /// This corresponds to
+    /// [`xpc_connection_create_from_endpoint`](libxpc_sys::xpc_connection_create_from_endpoint).
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc can't parse the code-signing
+    /// requirement.
+    ///
+    /// # Aborts
+    ///
+    /// Aborts the process if `handler` panics.
+    #[doc(alias = "xpc_connection_create_from_endpoint")]
+    #[inline]
+    pub fn connect<F>(self, handler: F) -> io::Result<PeerConnection>
+    where
+        F: FnMut(&PeerConnection, Result<&Dictionary, Error>) + Send + 'static,
+    {
+        PeerConnection::start_requiring(
+            InactiveConnection::from_endpoint(self.endpoint),
+            self.requirement,
+            handler,
+        )
+    }
+}
+
+/// A builder for a [`Listener`], from [`Listener::builder`] for a Mach service or
+/// [`Listener::anonymous_builder`].
 #[derive(Clone, Copy, Debug)]
 #[must_use = "a builder does nothing until it listens"]
 pub struct ListenerBuilder<'a> {
-    name: &'a CStr,
+    /// The Mach service name, or `None` for an anonymous listener.
+    name: Option<&'a CStr>,
     requirement: Option<&'a CStr>,
 }
 
@@ -987,11 +1096,13 @@ impl<'a> ListenerBuilder<'a> {
     }
 
     /// Listens, calling `handler` on XPC's queue for each connecting client or error, as
-    /// [`Listener::listen`] does.
+    /// [`Listener::listen`] or [`Listener::anonymous`] does.
     ///
     /// This corresponds to
     /// [`xpc_connection_create_mach_service`](libxpc_sys::xpc_connection_create_mach_service) with
-    /// [`XPC_CONNECTION_MACH_SERVICE_LISTENER`](libxpc_sys::XPC_CONNECTION_MACH_SERVICE_LISTENER).
+    /// [`XPC_CONNECTION_MACH_SERVICE_LISTENER`](libxpc_sys::XPC_CONNECTION_MACH_SERVICE_LISTENER),
+    /// or to [`xpc_connection_create`](libxpc_sys::xpc_connection_create) for an anonymous
+    /// listener.
     ///
     /// # Errors
     ///
@@ -1007,18 +1118,20 @@ impl<'a> ListenerBuilder<'a> {
     where
         F: FnMut(Result<IncomingConnection, Error>) + Send + 'static,
     {
-        Listener::start_requiring(
-            InactiveListener::mach_service(self.name),
-            self.requirement,
-            handler,
-        )
+        Listener::start_requiring(self.create(), self.requirement, handler)
     }
 
     /// Returns the listener unactivated, because the stream layer activates it with a handler that
     /// can suspend it, which [`listen`](Self::listen) doesn't allow.
     #[cfg(feature = "stream")]
     pub(crate) fn inactive(self) -> io::Result<InactiveListener> {
-        InactiveListener::mach_service(self.name).require(self.requirement)
+        self.create().require(self.requirement)
+    }
+
+    #[inline]
+    fn create(self) -> InactiveListener {
+        self.name
+            .map_or_else(InactiveListener::anonymous, InactiveListener::mach_service)
     }
 }
 

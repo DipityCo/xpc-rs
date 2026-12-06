@@ -1,14 +1,13 @@
 use std::{
-    sync::{Arc, atomic::Ordering::SeqCst},
+    sync::atomic::Ordering::SeqCst,
     thread,
     time::{Duration, Instant},
 };
 
-use futures::{StreamExt, executor::block_on};
+use futures::{FutureExt, StreamExt, executor::block_on};
 
-use super::{Flow, Listener, PeerConnection, RESUME_AT, SUSPEND_AT, forward};
+use super::{Flow, Listener, PeerConnection, RESUME_AT, SUSPEND_AT};
 use crate::{
-    connection,
     error::ErrorKind,
     low_level::anonymous_listener,
     message::{Data, Dictionary, ValueRef},
@@ -116,6 +115,32 @@ fn builders_reject_an_invalid_requirement() {
         .listen()
         .unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+
+    let error = Listener::anonymous_builder()
+        .peer_requirement(c"not a requirement ((")
+        .listen()
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+
+    let service = Listener::anonymous();
+    let error = PeerConnection::endpoint_builder(&service.endpoint())
+        .peer_requirement(c"not a requirement ((")
+        .connect()
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn a_stream_listener_never_yields_a_client_that_fails_the_requirement() {
+    let mut service = Listener::anonymous_builder()
+        .peer_requirement(c"anchor apple")
+        .listen()
+        .unwrap();
+    let client = PeerConnection::connect_endpoint(&service.endpoint());
+    let error =
+        block_on(client.send_message_with_reply(Dictionary::builder().build())).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionInterrupted);
+    assert!(service.next().now_or_never().is_none());
 }
 
 #[test]
@@ -145,18 +170,10 @@ fn stream_peers_report_the_process_on_the_other_side() {
 #[test]
 fn a_stream_service_that_fails_the_requirement_is_refused() {
     let mut service = Listener::start(anonymous_listener());
-    let flow = Arc::default();
-    let (handler, messages) = forward(Arc::clone(&flow));
-    let mut client = PeerConnection {
-        connection: connection::PeerConnection::start_requiring(
-            service.inner.connect(),
-            Some(c"anchor apple"),
-            handler,
-        )
-        .unwrap(),
-        messages,
-        flow,
-    };
+    let mut client = PeerConnection::endpoint_builder(&service.endpoint())
+        .peer_requirement(c"anchor apple")
+        .connect()
+        .unwrap();
     let reply = client.send_message_with_reply(Dictionary::builder().build());
 
     let mut peer = block_on(service.next()).unwrap().unwrap();

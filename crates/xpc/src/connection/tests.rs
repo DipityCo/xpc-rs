@@ -864,6 +864,18 @@ fn builders_reject_an_invalid_requirement() {
             .peer_requirement(requirement)
             .listen(|_| {})
     };
+    let listen_anonymously = |requirement: &CStr| {
+        Listener::anonymous_builder()
+            .peer_requirement(requirement)
+            .listen(|_| {})
+    };
+    let listener = Listener::anonymous(|_| {});
+    let endpoint = listener.endpoint();
+    let connect_endpoint = |requirement: &CStr| {
+        PeerConnection::endpoint_builder(&endpoint)
+            .peer_requirement(requirement)
+            .connect(|_, _| {})
+    };
     for requirement in [c"not a requirement ((", c""] {
         let error = PeerConnection::builder(MISSING)
             .peer_requirement(requirement)
@@ -871,10 +883,17 @@ fn builders_reject_an_invalid_requirement() {
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
 
-        let error = listen(requirement).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        for error in [
+            listen(requirement).unwrap_err(),
+            listen_anonymously(requirement).unwrap_err(),
+            connect_endpoint(requirement).unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
     }
     assert!(listen(APPLE_ONLY).is_ok());
+    assert!(listen_anonymously(APPLE_ONLY).is_ok());
+    assert!(connect_endpoint(APPLE_ONLY).is_ok());
 }
 
 #[test]
@@ -900,8 +919,10 @@ fn a_second_requirement_replaces_the_first() {
 fn a_service_that_fails_the_requirement_is_refused() {
     let listener = replying_listener();
     let (handler, rx) = error_kinds();
-    let client =
-        PeerConnection::start_requiring(listener.connect(), Some(APPLE_ONLY), handler).unwrap();
+    let client = PeerConnection::endpoint_builder(&listener.endpoint())
+        .peer_requirement(APPLE_ONLY)
+        .connect(handler)
+        .unwrap();
 
     let error = client.send_message_with_reply_sync(message()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::PeerCodeSigningRequirement);
@@ -921,8 +942,10 @@ fn a_service_that_meets_the_requirement_replies() {
         return;
     };
     let listener = replying_listener();
-    let client =
-        PeerConnection::start_requiring(listener.connect(), Some(&requirement), |_, _| {}).unwrap();
+    let client = PeerConnection::endpoint_builder(&listener.endpoint())
+        .peer_requirement(&requirement)
+        .connect(|_, _| {})
+        .unwrap();
     let reply = client.send_message_with_reply_sync(message()).unwrap();
     assert_eq!(echoed_hello(&reply), Some(b"hi".to_vec()));
 }
@@ -930,10 +953,12 @@ fn a_service_that_meets_the_requirement_replies() {
 #[test]
 fn a_listener_never_sees_a_client_that_fails_the_requirement() {
     let (tx, rx) = mpsc::channel();
-    let listener = Listener::start_requiring(anonymous_listener(), Some(APPLE_ONLY), move |peer| {
-        let _ = tx.send(peer.is_ok());
-    })
-    .unwrap();
+    let listener = Listener::anonymous_builder()
+        .peer_requirement(APPLE_ONLY)
+        .listen(move |peer| {
+            let _ = tx.send(peer.is_ok());
+        })
+        .unwrap();
     let client = PeerConnection::start(listener.connect(), |_, _| {});
 
     let error = client.send_message_with_reply_sync(message()).unwrap_err();
@@ -946,12 +971,14 @@ fn a_listener_accepts_a_client_that_meets_the_requirement() {
     let Some(requirement) = own_requirement() else {
         return;
     };
-    let listener = Listener::start_requiring(anonymous_listener(), Some(&requirement), |peer| {
-        if let Ok(peer) = peer {
-            peer.activate(|_, message| reply(message)).detach();
-        }
-    })
-    .unwrap();
+    let listener = Listener::anonymous_builder()
+        .peer_requirement(&requirement)
+        .listen(|peer| {
+            if let Ok(peer) = peer {
+                peer.activate(|_, message| reply(message)).detach();
+            }
+        })
+        .unwrap();
     let client = PeerConnection::start(listener.connect(), |_, _| {});
     assert!(client.send_message_with_reply_sync(message()).is_ok());
 }
@@ -1015,8 +1042,10 @@ fn an_incoming_client_is_known_before_it_activates() {
 
 #[test]
 fn a_client_refused_by_its_listener_never_learns_its_peer() {
-    let listener =
-        Listener::start_requiring(anonymous_listener(), Some(APPLE_ONLY), |_| {}).unwrap();
+    let listener = Listener::anonymous_builder()
+        .peer_requirement(APPLE_ONLY)
+        .listen(|_| {})
+        .unwrap();
     let client = PeerConnection::start(listener.connect(), |_, _| {});
     assert!(client.send_message_with_reply_sync(message()).is_err());
 
