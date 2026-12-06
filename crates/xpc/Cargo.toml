@@ -30,7 +30,7 @@ futures-core = { version = "0.3", optional = true }
 libxpc-sys = { path = "../libxpc-sys", version = "0.1" }
 
 [dev-dependencies]
-futures = "0.3"
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
 
 [lints.rust]
 missing_docs = "warn"
