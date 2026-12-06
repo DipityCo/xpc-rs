@@ -14,9 +14,10 @@ env:
 # token, and a tag can move
 
 jobs:
-  # Decides whether master's head commit came from a merged release PR that the release bot opened.
-  # It holds no secrets, so the crates.io token reaches the `release` job only for a release, not on
-  # every push. A bot's login is its app's slug plus `[bot]`, and slugs are unique.
+  # Decides whether the push merged a release PR that the release bot opened. It checks every commit
+  # in the push, because a merge queue can land the release PR behind another one. It holds no
+  # secrets, so the crates.io token reaches the `release` job only for a release, not on every push.
+  # A bot's login is its app's slug plus `[bot]`, and slugs are unique.
   release-check:
     name: release check
     if: github.repository_owner == 'DipityCo'
@@ -25,24 +26,38 @@ jobs:
       pull-requests: read
     outputs:
       release: ${{ steps.check.outputs.release }}
+      sha: ${{ steps.check.outputs.sha }}
     steps:
       - id: check
         env:
           GH_TOKEN: ${{ github.token }}
           BOT_SLUG: ${{ vars.RELEASE_BOT_APP_SLUG }}
+          BEFORE: ${{ github.event.before }}
         run: |
           if [ -z "$BOT_SLUG" ]; then
             echo "::error::The RELEASE_BOT_APP_SLUG variable isn't set"
             exit 1
           fi
-          prs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls")
-          release=$(jq --arg login "${BOT_SLUG}[bot]" '
-            any(.[]; .merged_at != null and .user.type == "Bot" and .user.login == $login
-              and (.head.ref | startswith("release-plz-")))' <<< "$prs")
+          shas=$(gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" \
+            --jq '.commits[].sha')
+          release=false
+          sha=
+          for commit in $shas; do
+            prs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$commit/pulls")
+            match=$(jq --arg login "${BOT_SLUG}[bot]" '
+              any(.[]; .merged_at != null and .user.type == "Bot" and .user.login == $login
+                and (.head.ref | startswith("release-plz-")))' <<< "$prs")
+            if [ "$match" = true ]; then
+              release=true
+              sha=$commit
+            fi
+          done
           echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
   # Publishes each package whose version isn't on crates.io yet, then tags it and makes a GitHub
-  # release. `release_always = false` makes release-plz check for a release PR too.
+  # release. It checks out the release PR's last commit, so PRs that land after it in the same push
+  # aren't released.
   release:
     name: release
     needs: release-check
@@ -54,6 +69,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          ref: ${{ needs.release-check.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
