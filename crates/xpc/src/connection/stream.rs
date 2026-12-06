@@ -45,7 +45,7 @@
 //!
 //! Sends go through while the connection is held, but libxpc holds a failed reply's error and every
 //! barrier with the other events. So the connection isn't held while a [`Reply`] or [`Barrier`] is
-//! pending, and a stream can grow past 128 until they resolve.
+//! pending, and a stream can grow past 128 until they resolve or drop.
 
 #![forbid(unsafe_code)]
 
@@ -143,6 +143,7 @@ pub struct Sender {
 #[must_use = "dropping a `Reply` discards the reply"]
 pub struct Reply {
     reply: oneshot::Receiver<Item>,
+    _pending: Pending,
 }
 
 /// A future that resolves once no message sent before its barrier is still waiting to go out.
@@ -168,6 +169,7 @@ pub struct Reply {
 #[must_use = "dropping a `Barrier` discards the barrier's completion"]
 pub struct Barrier {
     done: oneshot::Receiver<()>,
+    _pending: Pending,
 }
 
 /// A listener on a Mach service, or an anonymous one, as an async stream of peer connections.
@@ -637,7 +639,7 @@ impl<'a> ListenerBuilder<'a> {
 }
 
 /// Returns a reply handler and its future, counting the reply as pending on `flow` until the
-/// handler runs or libxpc drops it.
+/// handler runs or either one drops.
 fn reply(
     flow: &Arc<Flow>,
     conn: &Connection,
@@ -647,17 +649,33 @@ fn reply(
 ) {
     let pending = Pending::new(flow, conn);
     let (tx, reply) = oneshot::channel();
-    let handler = move |message: Result<&Dictionary, Error>| {
-        // Settles the count before the `Reply` resolves, so its owner never sees it pending
-        drop(pending);
-        // Fails only once the `Reply` is gone, and then nobody wants the answer
-        let _ = tx.send(message.map(Dictionary::to_owned));
+    let handler = {
+        let pending = pending.clone();
+        move |message: Result<&Dictionary, Error>| {
+            // Settles the count before the `Reply` resolves, so its owner never sees it pending
+            drop(pending);
+            // Fails only once the `Reply` is gone, and then nobody wants the answer
+            let _ = tx.send(message.map(Dictionary::to_owned));
+        }
     };
-    (handler, Reply { reply })
+    let reply = Reply {
+        reply,
+        _pending: pending,
+    };
+    (handler, reply)
 }
 
-/// A reply or barrier counted on its stream's [`Flow`] until this drops.
-struct Pending(Arc<Flow>);
+/// A reply or barrier counted on its stream's [`Flow`]. Its handler and its future each hold a
+/// clone, and the first clone to drop settles the count. By then the answer has arrived, libxpc has
+/// dropped the handler, or nobody is waiting for the answer.
+#[derive(Clone, Debug)]
+struct Pending(Arc<PendingCount>);
+
+#[derive(Debug)]
+struct PendingCount {
+    flow: Arc<Flow>,
+    settled: AtomicBool,
+}
 
 impl Pending {
     fn new(flow: &Arc<Flow>, conn: &Connection) -> Self {
@@ -668,29 +686,41 @@ impl Pending {
         if flow.suspended.load(SeqCst) {
             flow.resume(conn);
         }
-        Self(Arc::clone(flow))
+        Self(Arc::new(PendingCount {
+            flow: Arc::clone(flow),
+            settled: AtomicBool::new(false),
+        }))
     }
 }
 
 impl Drop for Pending {
     #[inline]
     fn drop(&mut self) {
-        self.0.pending.fetch_sub(1, SeqCst);
+        if !self.0.settled.swap(true, SeqCst) {
+            self.0.flow.pending.fetch_sub(1, SeqCst);
+        }
     }
 }
 
 /// Returns a barrier handler and its future, counting the barrier as pending on `flow` until the
-/// handler runs or libxpc drops it.
+/// handler runs or either one drops.
 fn barrier(flow: &Arc<Flow>, conn: &Connection) -> (impl FnOnce() + Send + 'static, Barrier) {
     let pending = Pending::new(flow, conn);
     let (tx, done) = oneshot::channel();
-    let handler = move || {
-        // Settles the count before the `Barrier` resolves, so its owner never sees it pending
-        drop(pending);
-        // Fails only once the `Barrier` is gone, and then nobody is waiting
-        let _ = tx.send(());
+    let handler = {
+        let pending = pending.clone();
+        move || {
+            // Settles the count before the `Barrier` resolves, so its owner never sees it pending
+            drop(pending);
+            // Fails only once the `Barrier` is gone, and then nobody is waiting
+            let _ = tx.send(());
+        }
     };
-    (handler, Barrier { done })
+    let done = Barrier {
+        done,
+        _pending: pending,
+    };
+    (handler, done)
 }
 
 fn forward(
