@@ -6,7 +6,7 @@ use std::{
     },
 };
 
-use super::{with_stack_applier_block, with_stack_block};
+use super::{with_stack_applier_block, with_stack_block, with_stack_void_block};
 use crate::{
     message::Int64,
     object::Object,
@@ -142,6 +142,7 @@ fn blocks_carry_clang_encodings() {
         unsafe { with_stack_applier_block(|_: &CStr, _: &Object| true, encoding) },
         c"B24@?0r*8^v16"
     );
+    assert_eq!(with_stack_void_block(|| {}, encoding), c"v8@?0");
 }
 
 #[test]
