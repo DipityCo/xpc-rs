@@ -1,0 +1,5 @@
+# libxpc rejects most peer requirements in an unsigned process, and the linker signs Intel
+# binaries only when asked, so local Intel test and doctest builds match Apple silicon ones
+[target.x86_64-apple-darwin]
+rustflags = ["-C", "link-arg=-Wl,-adhoc_codesign"]
+rustdocflags = ["-C", "link-arg=-Wl,-adhoc_codesign"]
