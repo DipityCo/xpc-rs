@@ -483,6 +483,28 @@ fn a_stream_that_drops_its_reply_suspends_again() {
 }
 
 #[test]
+fn a_barrier_waits_while_its_receiver_falls_behind() {
+    let mut service = Listener::start(anonymous_listener());
+    let client = PeerConnection::start(service.inner.connect());
+    flood(&client, 1000);
+    let mut peer = block_on(service.next()).unwrap().unwrap();
+    assert_suspended(&peer.flow);
+
+    let barrier = client.send_barrier();
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        block_on(barrier);
+        tx.send(())
+    });
+    assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
+
+    for _ in 0..1000 {
+        block_on(peer.next()).unwrap().unwrap();
+    }
+    rx.recv_timeout(TIMEOUT).unwrap();
+}
+
+#[test]
 fn a_pending_barrier_keeps_a_stream_that_falls_behind_live() {
     let mut service = Listener::start(anonymous_listener());
     let client = PeerConnection::start(service.inner.connect());

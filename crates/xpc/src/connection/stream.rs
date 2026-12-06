@@ -153,19 +153,30 @@ pub struct Reply {
 /// before a message leaves the process.
 ///
 /// ```no_run
+/// # async fn timeout<F: Future>(_: std::time::Duration, f: F) -> Result<F::Output, ()> {
+/// #     Ok(f.await)
+/// # }
 /// # async fn run() {
+/// use std::time::Duration;
+///
 /// use xpc::{connection::stream::PeerConnection, message::Dictionary};
 ///
 /// let connection = PeerConnection::connect(c"com.example.log");
 /// connection.send_message(Dictionary::builder().insert_string(c"event", c"exiting").build());
-/// connection.send_barrier().await;
-/// // The message has left the process, so exiting now doesn't lose it
+/// // `timeout` is the runtime's, such as `tokio::time::timeout`
+/// if timeout(Duration::from_secs(5), connection.send_barrier()).await.is_ok() {
+///     // The message has left the process, so exiting now doesn't lose it
+/// }
 /// # }
 /// ```
 ///
 /// The messages went out, or the connection was cancelled or became invalid and libxpc discarded
 /// them, so resolving doesn't mean they were sent. It also resolves if libxpc drops the barrier
 /// without running it.
+///
+/// Messages go out only as fast as the receiver takes them, so a barrier also waits while the
+/// receiver holds back the connection, as a stream that falls behind does. A process that awaits
+/// one before exiting should bound the wait with a timeout.
 #[derive(Debug)]
 #[must_use = "dropping a `Barrier` discards the barrier's completion"]
 pub struct Barrier {
@@ -302,7 +313,8 @@ impl PeerConnection {
     }
 
     /// Returns the name of the Mach service the connection was created for, or `None` for a
-    /// connection that a [`Listener`] yielded. It identifies the connection in logs.
+    /// connection that a [`Listener`] yielded or that was made through an endpoint. It identifies
+    /// the connection in logs.
     ///
     /// This corresponds to [`xpc_connection_get_name`](libxpc_sys::xpc_connection_get_name).
     #[doc(alias = "xpc_connection_get_name")]
