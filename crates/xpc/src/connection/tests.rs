@@ -99,13 +99,15 @@ fn missing_mach_services_report_invalid() {
     );
 
     let (tx, rx) = mpsc::channel();
-    let _listener = Listener::listen(MISSING, move |peer| {
+    let listener = Listener::listen(MISSING, move |peer| {
         let _ = tx.send(peer.err().map(|error| error.kind()));
     });
     assert_eq!(
         rx.recv_timeout(TIMEOUT).unwrap(),
         Some(ErrorKind::ConnectionInvalid)
     );
+    assert_eq!(listener.name(), Some(MISSING));
+    assert!(listener.invalidation_reason().is_some());
 }
 
 #[test]
@@ -1239,6 +1241,8 @@ fn names_come_from_the_service() {
     client.send_message(message());
     assert_eq!(client.name(), None);
     assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), None);
+    assert_eq!(listener.name(), None);
+    assert_eq!(listener.invalidation_reason(), None);
 }
 
 #[test]
