@@ -43,7 +43,8 @@ const _: () = {
 
     use crate::{
         message::{
-            Array, Bool, Data, Date, Dictionary, Double, Fd, Int64, Null, String, Uint64, Uuid,
+            Array, Bool, Data, Date, Dictionary, Double, Endpoint, Fd, Int64, Null, String, Uint64,
+            Uuid,
         },
         object::Object,
         rc::Retained,
@@ -56,6 +57,7 @@ const _: () = {
     shared::<Date>();
     shared::<Dictionary>();
     shared::<Double>();
+    shared::<Endpoint>();
     shared::<Fd>();
     shared::<Int64>();
     shared::<Null>();
