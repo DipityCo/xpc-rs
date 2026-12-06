@@ -1,6 +1,6 @@
 # xpc-rs
 
-Rust bindings to libxpc, the macOS library for messages between processes, for macOS 12 and later.
+Rust bindings to libxpc, the macOS library for messages between processes, for macOS 15 and later. The supported floor follows the oldest macOS runner GitHub hosts, as the [`xpc` README](crates/xpc/README.md#supported-macos-versions) describes.
 
 | Crate | Contents |
 |---|---|
