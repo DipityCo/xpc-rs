@@ -15,9 +15,16 @@ use crate::{
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Returns whether `flow` holds back its connection. `Flow::queued` sets the flag before it decides
+/// and then stores the decision, both under the lock, so only a read under the lock is settled.
+fn is_suspended(flow: &Flow) -> bool {
+    let _closed = flow.lock();
+    flow.suspended.load(SeqCst)
+}
+
 /// Waits until `flow` suspends its connection, then checks that it stays at its limit.
 fn assert_suspended(flow: &Flow) {
-    wait_until(|| flow.suspended.load(SeqCst));
+    wait_until(|| is_suspended(flow));
     thread::sleep(Duration::from_millis(200));
     assert_eq!(flow.queued.load(SeqCst), SUSPEND_AT);
 }
@@ -434,7 +441,7 @@ fn a_listener_that_falls_behind_holds_back_new_clients() {
 
     let peers: Vec<_> = block_on(service.by_ref().take(COUNT).collect());
     assert!(peers.iter().all(Result::is_ok));
-    assert!(!service.flow.suspended.load(SeqCst));
+    assert!(!is_suspended(&service.flow));
     drop(clients);
 }
 
@@ -450,7 +457,7 @@ fn a_pending_reply_keeps_a_stream_that_falls_behind_live() {
     let reply = peer
         .sender()
         .send_message_with_reply(Dictionary::builder().build());
-    assert!(!peer.flow.suspended.load(SeqCst));
+    assert!(!is_suspended(&peer.flow));
     wait_until(|| peer.flow.queued.load(SeqCst) > SUSPEND_AT);
 
     // Dropping the request unanswered fails the reply as interrupted. Dropping the client instead
@@ -479,7 +486,7 @@ fn a_stream_that_drops_its_reply_suspends_again() {
     );
     assert_eq!(peer.flow.pending.load(SeqCst), 0);
     wait_until(|| peer.flow.queued.load(SeqCst) > SUSPEND_AT);
-    wait_until(|| peer.flow.suspended.load(SeqCst));
+    wait_until(|| is_suspended(&peer.flow));
 }
 
 #[test]
@@ -512,9 +519,9 @@ fn a_pending_barrier_keeps_a_stream_that_falls_behind_live() {
     let peer = block_on(service.next()).unwrap().unwrap();
     assert_suspended(&peer.flow);
 
-    // libxpc holds a barrier while the connection is suspended, so the barrier resumes it
+    // libxpc holds a barrier while the connection is suspended, so resolving shows the barrier
+    // resumed it. Once it resolves nothing is pending, and the stream can suspend again at any time.
     let barrier = peer.sender().send_barrier();
-    assert!(!peer.flow.suspended.load(SeqCst));
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
         block_on(barrier);
@@ -522,4 +529,5 @@ fn a_pending_barrier_keeps_a_stream_that_falls_behind_live() {
     });
     rx.recv_timeout(TIMEOUT).unwrap();
     assert_eq!(peer.flow.pending.load(SeqCst), 0);
+    wait_until(|| peer.flow.queued.load(SeqCst) > SUSPEND_AT);
 }
