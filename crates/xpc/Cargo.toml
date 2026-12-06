@@ -38,6 +38,7 @@ serde_core = { version = "1.0.220", optional = true }
 serde = { version = "1.0.220", optional = true, default-features = false }
 
 [dev-dependencies]
+ciborium = "0.2"
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
