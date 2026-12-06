@@ -1,0 +1,3 @@
+# Keeps CodeRabbit from writing a summary into pull request descriptions
+reviews:
+  high_level_summary: false
