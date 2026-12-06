@@ -27,7 +27,12 @@ use libxpc_sys::{
     xpc_connection_send_barrier, xpc_connection_send_message,
     xpc_connection_send_message_with_reply, xpc_connection_send_message_with_reply_sync,
     xpc_connection_set_event_handler, xpc_connection_set_peer_code_signing_requirement,
-    xpc_connection_suspend, xpc_connection_t, xpc_endpoint_create,
+    xpc_connection_set_peer_entitlement_exists_requirement,
+    xpc_connection_set_peer_entitlement_matches_value_requirement,
+    xpc_connection_set_peer_lightweight_code_requirement,
+    xpc_connection_set_peer_platform_identity_requirement,
+    xpc_connection_set_peer_team_identity_requirement, xpc_connection_suspend, xpc_connection_t,
+    xpc_endpoint_create,
 };
 
 use crate::{
@@ -40,6 +45,24 @@ use crate::{
 
 unsafe extern "C" {
     fn free(ptr: *mut c_void);
+}
+
+/// One of the requirements libxpc can check a peer against. A connection takes at most one.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PeerRequirement<'a> {
+    CodeSigning(&'a CStr),
+    TeamIdentity(Option<&'a CStr>),
+    PlatformIdentity(Option<&'a CStr>),
+    Entitlement(&'a CStr),
+    /// The value is a `Bool`, `String` or `Int64`, the only types libxpc accepts.
+    EntitlementValue(&'a CStr, &'a Object),
+    Lightweight(&'a Dictionary),
+}
+
+/// Returns `identifier`'s pointer, or null for `None`, which libxpc reads as "any identifier".
+#[inline]
+fn nullable(identifier: Option<&CStr>) -> *const std::ffi::c_char {
+    identifier.map_or(ptr::null(), CStr::as_ptr)
 }
 
 xpc_object! {
@@ -456,31 +479,63 @@ impl InactiveConnection {
     ///
     /// # Errors
     ///
-    /// Returns an [`io::ErrorKind::InvalidInput`] error for a `requirement` libxpc can't parse.
-    /// The message carries libxpc's code, which is `EINVAL` on macOS 26 and a Security framework
-    /// status such as `errSecCSReqInvalid` (-67052) on macOS 15.
+    /// Returns an [`io::ErrorKind::InvalidInput`] error for a `requirement` libxpc rejects. The
+    /// message carries libxpc's code. For a code-signing requirement it can't parse, that is
+    /// `EINVAL` on macOS 26 and a Security framework status such as `errSecCSReqInvalid` (-67052)
+    /// on macOS 15.
     #[doc(alias = "xpc_connection_set_peer_code_signing_requirement")]
-    #[inline]
-    pub(crate) fn set_peer_requirement(&self, requirement: &CStr) -> io::Result<()> {
-        // SAFETY: `self` is a live connection, and libxpc copies the C string `requirement`
+    pub(crate) fn set_peer_requirement(&self, requirement: PeerRequirement<'_>) -> io::Result<()> {
+        let conn = self.conn.as_conn_ptr();
+        // SAFETY: `conn` is a live connection that isn't active yet, as libxpc requires. Every
+        // string is a C string and every object a live XPC object, and libxpc copies both.
         let code = unsafe {
-            xpc_connection_set_peer_code_signing_requirement(
-                self.conn.as_conn_ptr(),
-                requirement.as_ptr(),
-            )
+            match requirement {
+                PeerRequirement::CodeSigning(requirement) => {
+                    xpc_connection_set_peer_code_signing_requirement(conn, requirement.as_ptr())
+                }
+                PeerRequirement::TeamIdentity(identifier) => {
+                    xpc_connection_set_peer_team_identity_requirement(conn, nullable(identifier))
+                }
+                PeerRequirement::PlatformIdentity(identifier) => {
+                    xpc_connection_set_peer_platform_identity_requirement(
+                        conn,
+                        nullable(identifier),
+                    )
+                }
+                PeerRequirement::Entitlement(entitlement) => {
+                    xpc_connection_set_peer_entitlement_exists_requirement(
+                        conn,
+                        entitlement.as_ptr(),
+                    )
+                }
+                PeerRequirement::EntitlementValue(entitlement, value) => {
+                    xpc_connection_set_peer_entitlement_matches_value_requirement(
+                        conn,
+                        entitlement.as_ptr(),
+                        value.as_ptr(),
+                    )
+                }
+                PeerRequirement::Lightweight(lwcr) => {
+                    xpc_connection_set_peer_lightweight_code_requirement(conn, lwcr.as_ptr())
+                }
+            }
+        };
+        let hint = match requirement {
+            PeerRequirement::CodeSigning(_) => "",
+            _ => ", or this process has no code signature",
         };
         match code {
             0 => Ok(()),
             code => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("invalid code-signing requirement (libxpc returned {code})"),
+                format!("invalid peer requirement{hint} (libxpc returned {code})"),
             )),
         }
     }
 
     /// Requires the peer to satisfy `requirement`, if there is one, as
     /// [`set_peer_requirement`](Self::set_peer_requirement) does.
-    pub(crate) fn require(self, requirement: Option<&CStr>) -> io::Result<Self> {
+    pub(crate) fn require(self, requirement: Option<PeerRequirement<'_>>) -> io::Result<Self> {
         if let Some(requirement) = requirement {
             self.set_peer_requirement(requirement)?;
         }
@@ -582,7 +637,7 @@ impl InactiveListener {
 
     /// Requires every peer the listener accepts to satisfy `requirement`, if there is one, as
     /// [`InactiveConnection::require`] does.
-    pub(crate) fn require(self, requirement: Option<&CStr>) -> io::Result<Self> {
+    pub(crate) fn require(self, requirement: Option<PeerRequirement<'_>>) -> io::Result<Self> {
         self.0.require(requirement).map(Self)
     }
 

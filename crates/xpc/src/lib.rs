@@ -22,8 +22,8 @@
 //! - Anonymous listeners, which clients reach through an [`Endpoint`](message::Endpoint) that a
 //!   message carries: [`Listener::anonymous`](connection::Listener::anonymous)
 //! - Messages of typed XPC values: [`message`]
-//! - Peer validation by code signature and credentials, through the builders in both forms, such
-//!   as [`PeerConnectionBuilder`](connection::PeerConnectionBuilder)
+//! - Peer validation by code signature, team, entitlement and credentials, through a
+//!   [`Requirement`](connection::Requirement) on the builders in both forms
 //!
 //! ## Callbacks or streams
 //!
