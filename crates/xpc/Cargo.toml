@@ -5,7 +5,7 @@ authors         = { workspace = true }
 edition         = { workspace = true }
 rust-version    = { workspace = true }
 
-description     = "Safe, zero-cost bindings to macOS libxpc"
+description     = "Safe bindings to macOS libxpc"
 documentation   = "https://docs.rs/xpc"
 repository      = { workspace = true }
 license         = { workspace = true }

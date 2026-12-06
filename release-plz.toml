@@ -1,4 +1,5 @@
 [workspace]
-# The default publishes any version missing from crates.io on every push to master. Later pushes
-# don't retry a failed release, so re-run the failed release job once its cause is fixed.
-release_always = false
+# The release-check job decides when to release. release-plz's own check looks only at the head
+# commit, which a merge queue can make another PR's. A failed release isn't retried by later pushes,
+# so re-run the failed release job once its cause is fixed.
+release_always = true
