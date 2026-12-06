@@ -1117,6 +1117,30 @@ fn dropping_an_anonymous_listener_ends_its_connections() {
 }
 
 #[test]
+fn dropping_an_anonymous_listener_invalidates_its_accepted_connections() {
+    let (tx, rx) = mpsc::channel();
+    let listener = Listener::anonymous(move |peer| {
+        if let Ok(peer) = peer {
+            let tx = tx.clone();
+            peer.activate(move |_, message| {
+                let _ = tx.send(message.err().map(|error| error.kind()));
+            })
+            .detach();
+        }
+    });
+    let client = PeerConnection::connect_endpoint(&listener.endpoint(), |_, _| {});
+    client.send_message(message());
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), None);
+
+    drop(listener);
+    assert_eq!(
+        rx.recv_timeout(TIMEOUT).unwrap(),
+        Some(ErrorKind::ConnectionInvalid)
+    );
+    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[test]
 fn a_mach_service_listener_makes_an_endpoint_without_checking_in() {
     if !in_child() {
         let status = run_in_child(

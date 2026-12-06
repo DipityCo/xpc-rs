@@ -274,7 +274,10 @@ impl PeerConnection {
     /// Sending returns before a message leaves the process, so a process that exits right after
     /// sending can lose the message. A barrier tells it when the messages are gone. The barrier
     /// runs on the connection's queue, so it also waits for a handler call that is running on
-    /// this connection to return.
+    /// this connection to return. Messages go out only as fast as the receiver takes them, so the
+    /// barrier also waits while the receiver holds back the connection, as a
+    /// [`stream`](stream#backpressure) that falls behind does. A process that waits for a barrier
+    /// before exiting should bound the wait with a timeout.
     ///
     /// On a cancelled or invalid connection, libxpc discards unsent messages and calls `barrier`
     /// anyway, so a call doesn't mean the messages went out.
@@ -282,7 +285,7 @@ impl PeerConnection {
     /// # Examples
     ///
     /// ```no_run
-    /// use std::sync::mpsc;
+    /// use std::{sync::mpsc, time::Duration};
     ///
     /// use xpc::{connection::PeerConnection, message::Dictionary};
     ///
@@ -291,8 +294,9 @@ impl PeerConnection {
     ///
     /// let (sent, gone) = mpsc::channel();
     /// connection.send_barrier(move || _ = sent.send(()));
-    /// gone.recv().unwrap();
-    /// // The message has left the process, so exiting now doesn't lose it
+    /// if gone.recv_timeout(Duration::from_secs(5)).is_ok() {
+    ///     // The message has left the process, so exiting now doesn't lose it
+    /// }
     /// ```
     ///
     /// This corresponds to
@@ -311,7 +315,7 @@ impl PeerConnection {
     }
 
     /// Returns the name of the Mach service the connection was created for, or `None` for a
-    /// connection that a listener received.
+    /// connection that a listener received or that was made through an endpoint.
     ///
     /// It identifies the connection in logs, or in a handler that a process shares between
     /// connections to several services.
@@ -722,10 +726,11 @@ impl Listener {
     /// in parallel with it and with each other. Clients connect through the listener's
     /// [`endpoint`](Self::endpoint), which a message can carry to another process.
     ///
-    /// Dropping the listener interrupts the connections it accepted, and their handlers get
-    /// [`ErrorKind::ConnectionInterrupted`]. A request on one of them afterwards, or on a new
-    /// connection through its endpoint, fails with [`ErrorKind::ConnectionInvalid`], which closes
-    /// that connection.
+    /// Dropping the listener invalidates the connections it accepted, and their handlers get a
+    /// final [`ErrorKind::ConnectionInvalid`]. Their clients get
+    /// [`ErrorKind::ConnectionInterrupted`]. A client's next request, or one on a new connection
+    /// through the endpoint, fails with [`ErrorKind::ConnectionInvalid`], which closes that
+    /// connection.
     ///
     /// This corresponds to [`xpc_connection_create`](libxpc_sys::xpc_connection_create) with a
     /// null name.

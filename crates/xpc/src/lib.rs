@@ -19,9 +19,11 @@
 //! ## XPC features
 //!
 //! - Connections to launchd Mach services, with callback and async forms: [`connection`]
+//! - Anonymous listeners, which clients reach through an [`Endpoint`](message::Endpoint) that a
+//!   message carries: [`Listener::anonymous`](connection::Listener::anonymous)
 //! - Messages of typed XPC values: [`message`]
-//! - Peer validation by code signature and credentials:
-//!   [`PeerConnectionBuilder`](connection::PeerConnectionBuilder)
+//! - Peer validation by code signature and credentials, through the builders in both forms, such
+//!   as [`PeerConnectionBuilder`](connection::PeerConnectionBuilder)
 //!
 //! ## Callbacks or streams
 //!
@@ -35,6 +37,9 @@
 //! | Client connection | [`connection::PeerConnection`] | [`connection::stream::PeerConnection`] |
 //! | Listener | [`connection::Listener`] | [`connection::stream::Listener`] |
 //! | Sender | [`connection::Sender`] | [`connection::stream::Sender`] |
+//! | Connection builder | [`connection::PeerConnectionBuilder`] | [`connection::stream::PeerConnectionBuilder`] |
+//! | Endpoint connection builder | [`connection::EndpointConnectionBuilder`] | [`connection::stream::EndpointConnectionBuilder`] |
+//! | Listener builder | [`connection::ListenerBuilder`] | [`connection::stream::ListenerBuilder`] |
 //!
 //! ## Raw bindings
 //!
