@@ -7,5 +7,5 @@ exclude = ["examples"]
 authors         = ["Jacob Hull <jacob@planethull.com>"]
 edition         = "2024"
 rust-version    = "1.90"
-repository      = "https://github.com/jakedipity/xpc-rs"
+repository      = "https://github.com/DipityCo/xpc-rs"
 license         = "MPL-2.0"
