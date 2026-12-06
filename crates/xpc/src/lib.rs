@@ -93,9 +93,14 @@
 //!
 //! - `stream`, on by default, enables [`connection::stream`].
 //!
-//! ## Supported operating systems
+//! ## Supported macOS versions
 //!
-//! The crate supports macOS 12 and later.
+//! The crate supports the oldest macOS release that GitHub's hosted runners offer, and every later
+//! release. That is macOS 15 today. CI runs the tests on the oldest and the newest runner, and the
+//! supported floor rises when GitHub retires its oldest macOS runner.
+//!
+//! The crate doesn't check the macOS version, so it builds and runs on older releases that have
+//! every libxpc function it calls. Those releases aren't tested regularly.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(

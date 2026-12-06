@@ -1,3 +1,0 @@
-# xpc supports macOS 12 and later, so the workspace's own tests and examples are built for that floor
-[env]
-MACOSX_DEPLOYMENT_TARGET = "12.0"
