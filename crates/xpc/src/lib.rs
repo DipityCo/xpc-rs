@@ -24,6 +24,7 @@
 //! - Messages of typed XPC values: [`message`]
 //! - Peer validation by code signature, team, entitlement and credentials, through a
 //!   [`Requirement`](connection::Requirement) on the builders in both forms
+//! - Transactions that keep a service from counting as idle while it works: [`service`]
 //!
 //! ## Callbacks or streams
 //!
@@ -127,6 +128,8 @@ pub mod message;
 pub mod object;
 #[expect(unsafe_code, reason = "retains and releases libxpc objects")]
 pub mod rc;
+#[expect(unsafe_code, reason = "calls libxpc's transaction functions")]
+pub mod service;
 
 /// Raw bindings to libxpc, for calls this crate doesn't wrap.
 pub use libxpc_sys as sys;
