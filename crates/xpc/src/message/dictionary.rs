@@ -22,7 +22,7 @@ use libxpc_sys::{
 use crate::{
     block::with_stack_applier_block,
     message::{
-        Array, AsValue, Bool, Data, Date, Double, Fd, Int64, String, Uint64, ValueRef,
+        Array, AsValue, Bool, Data, Date, Double, Endpoint, Fd, Int64, String, Uint64, ValueRef,
         debug_assert_not_connection,
     },
     object::{Object, non_null_or_abort},
@@ -241,6 +241,15 @@ impl Dictionary {
     #[must_use]
     #[inline]
     pub fn get_fd(&self, key: &CStr) -> Option<&Fd> {
+        self.get_object(key)?.downcast_ref()
+    }
+
+    /// Returns the endpoint for `key`, or `None` if the key is missing or holds another type.
+    /// [`PeerConnection::connect_endpoint`](crate::connection::PeerConnection::connect_endpoint)
+    /// connects through it.
+    #[must_use]
+    #[inline]
+    pub fn get_endpoint(&self, key: &CStr) -> Option<&Endpoint> {
         self.get_object(key)?.downcast_ref()
     }
 

@@ -9,8 +9,8 @@ use libxpc_sys::{
 
 use crate::{
     message::{
-        AsValue, Bool, Data, Date, Dictionary, Double, Fd, Int64, String, Uint64, ValueRef,
-        debug_assert_not_connection,
+        AsValue, Bool, Data, Date, Dictionary, Double, Endpoint, Fd, Int64, String, Uint64,
+        ValueRef, debug_assert_not_connection,
     },
     object::Object,
     rc::{Retained, xpc_object},
@@ -202,6 +202,16 @@ impl Array {
     #[must_use]
     #[inline]
     pub fn get_fd(&self, index: usize) -> Option<&Fd> {
+        self.get_object(index)?.downcast_ref()
+    }
+
+    /// Returns the endpoint at `index`, or `None` if `index` is out of range or the value is
+    /// another type.
+    /// [`PeerConnection::connect_endpoint`](crate::connection::PeerConnection::connect_endpoint)
+    /// connects through it.
+    #[must_use]
+    #[inline]
+    pub fn get_endpoint(&self, index: usize) -> Option<&Endpoint> {
         self.get_object(index)?.downcast_ref()
     }
 
