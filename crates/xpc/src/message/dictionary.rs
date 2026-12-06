@@ -674,6 +674,11 @@ macro_rules! inserts {
 }
 
 impl DictionaryBuilder {
+    #[cfg(feature = "serde")]
+    pub(super) fn contains_key(&self, key: &CStr) -> bool {
+        self.dict.contains_key(key)
+    }
+
     inserts!();
 
     /// Returns the finished dictionary.

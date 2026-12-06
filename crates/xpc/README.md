@@ -16,6 +16,8 @@ async fn ask() -> Result<(), xpc::error::Error> {
 
 The example uses the async API in `xpc::connection::stream`, which the `stream` feature enables. The feature is on by default. The callback API in `xpc::connection` needs no feature, and uses the same type names.
 
+The `serde` feature, off by default, adds `xpc::message::serde`, which converts serde types to and from dictionaries.
+
 A service's launchd plist must list its name under `MachServices`, or listening on it fails with `ConnectionInvalid`. The repository's `examples/` directory has a launchd service and its client. [`libxpc-sys`](https://crates.io/crates/libxpc-sys) has the raw bindings.
 
 ## Supported macOS versions
