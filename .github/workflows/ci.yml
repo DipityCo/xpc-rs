@@ -4,14 +4,19 @@ on:
   push:
     branches: [master]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   # The merge queue waits for the required checks on each queued group
   merge_group:
+  # Merge-queue runs can't share their caches, so a weekly full run on master refreshes them
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -22,13 +27,28 @@ env:
   RUSTDOCFLAGS: -C link-arg=-Wl,-adhoc_codesign
 
 jobs:
+  # The full matrix runs in the merge queue, on the weekly run and on PRs labelled `full-ci`. Other
+  # PR and master runs test macOS 26 on stable only.
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      full: ${{ steps.plan.outputs.full }}
+    steps:
+      - id: plan
+        env:
+          FULL: >-
+            ${{ contains(fromJSON('["merge_group", "schedule", "workflow_dispatch"]'), github.event_name)
+            || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        run: echo "full=$FULL" >> "$GITHUB_OUTPUT"
+
   test:
     name: test (${{ matrix.os }}, ${{ matrix.rust }})
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-15-intel]
-        rust: ["1.90", stable]
+        os: ${{ fromJSON(needs.plan.outputs.full == 'true' && '["macos-26", "macos-15-intel"]' || '["macos-26"]') }}
+        rust: ${{ fromJSON(needs.plan.outputs.full == 'true' && '["1.90", "stable"]' || '["stable"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -88,6 +108,8 @@ jobs:
   # releases, so it runs on the oldest and newest runner.
   thread-sanitizer:
     name: thread-sanitizer (${{ matrix.os }})
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -143,6 +165,8 @@ jobs:
           RUSTDOCFLAGS: --cfg docsrs -D warnings
 
   bindings:
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v5
@@ -168,3 +192,12 @@ jobs:
           exit 1
       - run: cargo run --manifest-path crates/libxpc-sys/generate/Cargo.toml
       - run: git diff --exit-code crates/libxpc-sys/src/bindings.rs
+
+  # The one required check. It passes when every job passed or was skipped for this run.
+  ci:
+    if: always()
+    needs: [plan, test, lint, coverage, thread-sanitizer, docs-rs, bindings]
+    runs-on: ubuntu-latest
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
