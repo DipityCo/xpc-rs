@@ -97,6 +97,7 @@ const RESUME_AT: usize = 64;
 /// Once 128 messages wait unread it holds back the connection, as the [module
 /// docs](self#backpressure) describe.
 #[derive(Debug)]
+#[must_use = "dropping a `PeerConnection` cancels its connection"]
 pub struct PeerConnection {
     connection: connection::PeerConnection,
     messages: UnboundedReceiver<Item>,
@@ -180,6 +181,7 @@ pub struct Barrier {
 /// after it. Dropping it stops listening. Once 128 connections wait unread it holds back new
 /// clients, as the [module docs](self#backpressure) describe.
 #[derive(Debug)]
+#[must_use = "dropping a `Listener` cancels it"]
 pub struct Listener {
     inner: connection::Listener,
     connections: UnboundedReceiver<Incoming>,
@@ -235,7 +237,6 @@ impl PeerConnection {
     /// This corresponds to
     /// [`xpc_connection_create_from_endpoint`](libxpc_sys::xpc_connection_create_from_endpoint).
     #[doc(alias = "xpc_connection_create_from_endpoint")]
-    #[must_use]
     #[inline]
     pub fn connect_endpoint(endpoint: &Endpoint) -> Self {
         Self::start(InactiveConnection::from_endpoint(endpoint))
@@ -494,7 +495,6 @@ impl Listener {
     /// null name.
     #[doc(alias = "xpc_connection_create")]
     #[inline]
-    #[must_use]
     pub fn anonymous() -> Self {
         Self::start(InactiveListener::anonymous())
     }
