@@ -13,7 +13,7 @@ use std::{
 use libxpc_sys::{xpc_copy_description, xpc_equal, xpc_hash, xpc_object_t, xpc_type_get_name};
 
 use crate::{
-    message::Dictionary,
+    message::{ValueRef, lock_received},
     rc::{Retained, XpcObject, debug_assert_is, xpc_object},
 };
 
@@ -123,12 +123,10 @@ pub(crate) fn hash(obj: &Object, state: &mut impl Hasher) {
 }
 
 /// Writes libxpc's description of `obj`, which spans several lines for a dictionary or array. A
-/// received message's description includes its reply state, so describing one takes its lock.
+/// received message's description includes its reply state, so describing `obj` takes the lock of
+/// each received message in it.
 pub(crate) fn describe(obj: &Object, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    let _lock = obj
-        .downcast_ref::<Dictionary>()
-        .filter(|dict| dict.is_received())
-        .map(Dictionary::lock);
+    let _locks = lock_received(ValueRef::from(obj));
     // SAFETY: `obj` is a live XPC object
     let description = non_null_or_abort(unsafe { xpc_copy_description(obj.as_ptr()) }.cast());
     // SAFETY: The description is a C string that the caller owns
