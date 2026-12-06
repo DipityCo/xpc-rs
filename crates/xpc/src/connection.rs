@@ -34,6 +34,7 @@ use crate::{
     error::{Error, ErrorKind},
     low_level::{
         ClosedFlag, Connection, Event, InactiveConnection, InactiveListener, ListenerConnection,
+        PeerRequirement,
     },
     message::{Dictionary, Endpoint},
     rc::Retained,
@@ -97,14 +98,14 @@ impl PeerConnection {
     }
 
     /// Returns a builder for a connection to the Mach service `name`, which can require the
-    /// service to run in the system domain or to satisfy a code-signing requirement.
+    /// service to run in the system domain or to meet a [`Requirement`].
     ///
     /// A Mach service name isn't a credential. Any program the user runs can install a launch
     /// agent that registers the same name, and [`connect`](Self::connect) reaches whichever
     /// service launchd finds. [`privileged`](PeerConnectionBuilder::privileged) limits the lookup
     /// to launch daemons, which only root can install.
-    /// [`peer_requirement`](PeerConnectionBuilder::peer_requirement) checks the code signature of
-    /// what the service sends, so the client can trust the replies it gets. Requests still reach a
+    /// [`peer_requirement`](PeerConnectionBuilder::peer_requirement) checks the signature of what
+    /// the service sends, so the client can trust the replies it gets. Requests still reach a
     /// service that fails it, so a client that sends secrets to a launch agent should first get a
     /// reply that passes.
     ///
@@ -133,7 +134,7 @@ impl PeerConnection {
 
     pub(crate) fn start_requiring<F>(
         inactive: InactiveConnection,
-        requirement: Option<&CStr>,
+        requirement: Option<PeerRequirement<'_>>,
         handler: F,
     ) -> io::Result<Self>
     where
@@ -161,10 +162,10 @@ impl PeerConnection {
     }
 
     /// Returns a builder for a connection to the listener behind `endpoint`, which can require the
-    /// listener's process to satisfy a code-signing requirement.
+    /// listener's process to meet a [`Requirement`].
     ///
     /// Any process can send an endpoint, and one that arrives in a message can lead to any
-    /// listener. [`peer_requirement`](EndpointConnectionBuilder::peer_requirement) checks the code
+    /// listener. [`peer_requirement`](EndpointConnectionBuilder::peer_requirement) checks the
     /// signature of what the listener sends, as it does for a Mach service.
     ///
     /// # Examples
@@ -390,8 +391,8 @@ impl PeerConnection {
     ///
     /// The peer's identity suits logs and decisions about the user behind the peer, such as a
     /// daemon that acts only for the user who connected. A PID can name another process once the
-    /// peer exits, and a user ID says nothing about the program, so use a code-signing requirement
-    /// to check which program the peer is.
+    /// peer exits, and a user ID says nothing about the program, so use a [`Requirement`] to check
+    /// which program the peer is.
     ///
     /// A connection a listener accepted knows its peer from the start, so
     /// [`IncomingConnection::euid`] and the rest can turn a client away before it activates. A
@@ -651,7 +652,7 @@ impl Listener {
     }
 
     /// Returns a builder for a listener on the Mach service `name`, which can require each client
-    /// to satisfy a code-signing requirement.
+    /// to meet a [`Requirement`].
     ///
     /// Any process that can look up the name can connect. A service that should answer only its
     /// own programs, such as the app that installs it, sets a
@@ -661,10 +662,11 @@ impl Listener {
     /// # Examples
     ///
     /// ```no_run
-    /// use xpc::connection::Listener;
+    /// use xpc::connection::{Listener, Requirement};
     ///
+    /// // Only apps signed by this service's own team
     /// let _listener = Listener::builder(c"com.example.echo")
-    ///     .peer_requirement(c"anchor apple generic and certificate leaf[subject.OU] = \"TEAMID\"")
+    ///     .peer_requirement(Requirement::team_identity(None))
     ///     .listen(|incoming| {
     ///         let Ok(incoming) = incoming else { return };
     ///         incoming.activate(|_connection, message| println!("{message:?}")).detach();
@@ -682,8 +684,8 @@ impl Listener {
         }
     }
 
-    /// Returns a builder for an anonymous listener, which can require each client to satisfy a
-    /// code-signing requirement, as [`builder`](Self::builder) does for a Mach service.
+    /// Returns a builder for an anonymous listener, which can require each client to meet a
+    /// [`Requirement`], as [`builder`](Self::builder) does for a Mach service.
     ///
     /// Any process that holds the listener's endpoint can connect, including one that got it
     /// passed on from the process it was sent to.
@@ -712,7 +714,7 @@ impl Listener {
 
     pub(crate) fn start_requiring<F>(
         inactive: InactiveListener,
-        requirement: Option<&CStr>,
+        requirement: Option<PeerRequirement<'_>>,
         handler: F,
     ) -> io::Result<Self>
     where
@@ -934,41 +936,27 @@ fn peer<T>(conn: &Connection, credential: impl FnOnce(&Connection) -> T) -> Opti
 pub struct PeerConnectionBuilder<'a> {
     name: &'a CStr,
     privileged: bool,
-    requirement: Option<&'a CStr>,
+    requirement: Option<Requirement<'a>>,
 }
 
 impl<'a> PeerConnectionBuilder<'a> {
-    /// Requires the service to satisfy the code-signing `requirement`, written in Apple's
-    /// [code signing requirement
-    /// language](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
-    ///
-    /// Common requirements:
-    ///
-    /// | Requirement | Accepts |
-    /// |---|---|
-    /// | `anchor apple generic and certificate leaf[subject.OU] = "TEAMID"` | Any program your team signed |
-    /// | `identifier "com.example.helper" and anchor apple generic and certificate leaf[subject.OU] = "TEAMID"` | One program your team signed |
-    /// | `anchor apple` | Apple's own programs |
-    ///
-    /// `codesign -d -r- <path>` prints a program's designated requirement, which accepts that
-    /// program and its future versions.
+    /// Requires the service to meet `requirement`, such as a code-signing requirement or the team
+    /// that signed it. [`Requirement`] lists the kinds, and a `&CStr` converts into a code-signing
+    /// requirement.
     ///
     /// libxpc checks every message the service sends. A failing reply arrives as an
     /// [`ErrorKind::PeerCodeSigningRequirement`] error in its place, and a failing message without
     /// a reply arrives as that error in the handler. Messages the client sends still reach a
     /// service that fails the requirement.
     ///
-    /// A second call replaces the requirement. To require several things, join them with `and`.
-    ///
-    /// This corresponds to
-    /// [`xpc_connection_set_peer_code_signing_requirement`](libxpc_sys::xpc_connection_set_peer_code_signing_requirement).
+    /// A connection holds one requirement, so a second call replaces the first.
     #[doc(alias = "xpc_connection_set_peer_code_signing_requirement")]
     #[inline]
-    pub fn peer_requirement<T>(mut self, requirement: &'a T) -> Self
+    pub fn peer_requirement<R>(mut self, requirement: R) -> Self
     where
-        T: AsRef<CStr> + ?Sized,
+        R: Into<Requirement<'a>>,
     {
-        self.requirement = Some(requirement.as_ref());
+        self.requirement = Some(requirement.into());
         self
     }
 
@@ -992,8 +980,9 @@ impl<'a> PeerConnectionBuilder<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc can't parse the code-signing
-    /// requirement.
+    /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc rejects the requirement, such as
+    /// a code-signing requirement it can't parse, or a [`Requirement`] of another kind in an
+    /// unsigned process.
     ///
     /// # Aborts
     ///
@@ -1009,7 +998,7 @@ impl<'a> PeerConnectionBuilder<'a> {
         } else {
             InactiveConnection::mach_service(self.name)
         };
-        PeerConnection::start_requiring(inactive, self.requirement, handler)
+        PeerConnection::start_requiring(inactive, self.requirement.map(|r| r.0), handler)
     }
 }
 
@@ -1019,22 +1008,19 @@ impl<'a> PeerConnectionBuilder<'a> {
 #[must_use = "a builder does nothing until it connects"]
 pub struct EndpointConnectionBuilder<'a> {
     endpoint: &'a Endpoint,
-    requirement: Option<&'a CStr>,
+    requirement: Option<Requirement<'a>>,
 }
 
 impl<'a> EndpointConnectionBuilder<'a> {
-    /// Requires the listener's process to satisfy the code-signing `requirement`, as
+    /// Requires the listener's process to meet `requirement`, as
     /// [`PeerConnectionBuilder::peer_requirement`] does for a service.
-    ///
-    /// This corresponds to
-    /// [`xpc_connection_set_peer_code_signing_requirement`](libxpc_sys::xpc_connection_set_peer_code_signing_requirement).
     #[doc(alias = "xpc_connection_set_peer_code_signing_requirement")]
     #[inline]
-    pub fn peer_requirement<T>(mut self, requirement: &'a T) -> Self
+    pub fn peer_requirement<R>(mut self, requirement: R) -> Self
     where
-        T: AsRef<CStr> + ?Sized,
+        R: Into<Requirement<'a>>,
     {
-        self.requirement = Some(requirement.as_ref());
+        self.requirement = Some(requirement.into());
         self
     }
 
@@ -1046,8 +1032,9 @@ impl<'a> EndpointConnectionBuilder<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc can't parse the code-signing
-    /// requirement.
+    /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc rejects the requirement, such as
+    /// a code-signing requirement it can't parse, or a [`Requirement`] of another kind in an
+    /// unsigned process.
     ///
     /// # Aborts
     ///
@@ -1060,7 +1047,7 @@ impl<'a> EndpointConnectionBuilder<'a> {
     {
         PeerConnection::start_requiring(
             InactiveConnection::from_endpoint(self.endpoint),
-            self.requirement,
+            self.requirement.map(|r| r.0),
             handler,
         )
     }
@@ -1073,30 +1060,25 @@ impl<'a> EndpointConnectionBuilder<'a> {
 pub struct ListenerBuilder<'a> {
     /// The Mach service name, or `None` for an anonymous listener.
     name: Option<&'a CStr>,
-    requirement: Option<&'a CStr>,
+    requirement: Option<Requirement<'a>>,
 }
 
 impl<'a> ListenerBuilder<'a> {
-    /// Requires every client to satisfy the code-signing `requirement`, written in Apple's
-    /// [code signing requirement
-    /// language](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
-    /// [`PeerConnectionBuilder::peer_requirement`] lists common requirements.
+    /// Requires every client to meet `requirement`. [`Requirement`] lists the kinds, and a
+    /// `&CStr` converts into a code-signing requirement.
     ///
     /// The handler never sees a client that fails it. libxpc drops that client's messages, and
     /// the client's requests fail with
     /// [`ErrorKind::ConnectionInterrupted`](crate::error::ErrorKind::ConnectionInterrupted).
     ///
-    /// A second call replaces the requirement. To require several things, join them with `and`.
-    ///
-    /// This corresponds to
-    /// [`xpc_connection_set_peer_code_signing_requirement`](libxpc_sys::xpc_connection_set_peer_code_signing_requirement).
+    /// A listener holds one requirement, so a second call replaces the first.
     #[doc(alias = "xpc_connection_set_peer_code_signing_requirement")]
     #[inline]
-    pub fn peer_requirement<T>(mut self, requirement: &'a T) -> Self
+    pub fn peer_requirement<R>(mut self, requirement: R) -> Self
     where
-        T: AsRef<CStr> + ?Sized,
+        R: Into<Requirement<'a>>,
     {
-        self.requirement = Some(requirement.as_ref());
+        self.requirement = Some(requirement.into());
         self
     }
 
@@ -1111,8 +1093,9 @@ impl<'a> ListenerBuilder<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc can't parse the code-signing
-    /// requirement.
+    /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc rejects the requirement, such as
+    /// a code-signing requirement it can't parse, or a [`Requirement`] of another kind in an
+    /// unsigned process.
     ///
     /// # Aborts
     ///
@@ -1123,14 +1106,14 @@ impl<'a> ListenerBuilder<'a> {
     where
         F: FnMut(Result<IncomingConnection, Error>) + Send + 'static,
     {
-        Listener::start_requiring(self.create(), self.requirement, handler)
+        Listener::start_requiring(self.create(), self.requirement.map(|r| r.0), handler)
     }
 
     /// Returns the listener unactivated, because the stream layer activates it with a handler that
     /// can suspend it, which [`listen`](Self::listen) doesn't allow.
     #[cfg(feature = "stream")]
     pub(crate) fn inactive(self) -> io::Result<InactiveListener> {
-        self.create().require(self.requirement)
+        self.create().require(self.requirement.map(|r| r.0))
     }
 
     #[inline]
@@ -1215,7 +1198,10 @@ impl Listener {
     }
 }
 
+mod requirement;
 #[cfg(feature = "stream")]
 pub mod stream;
+
+pub use requirement::{EntitlementValue, Requirement};
 #[cfg(test)]
 mod tests;

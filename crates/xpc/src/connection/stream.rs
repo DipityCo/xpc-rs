@@ -233,7 +233,7 @@ impl PeerConnection {
     }
 
     /// Returns a builder for a connection to the Mach service `name`, which can require the
-    /// service to run in the system domain or to satisfy a code-signing requirement, as
+    /// service to run in the system domain or to meet a [`connection::Requirement`], as
     /// [`connection::PeerConnection::builder`] does.
     #[inline]
     pub fn builder<T>(name: &T) -> PeerConnectionBuilder<'_>
@@ -256,7 +256,7 @@ impl PeerConnection {
     }
 
     /// Returns a builder for a connection to the listener behind `endpoint`, which can require the
-    /// listener's process to satisfy a code-signing requirement, as
+    /// listener's process to meet a [`connection::Requirement`], as
     /// [`connection::PeerConnection::endpoint_builder`] does.
     #[inline]
     pub fn endpoint_builder(endpoint: &Endpoint) -> EndpointConnectionBuilder<'_> {
@@ -500,7 +500,7 @@ impl Listener {
     }
 
     /// Returns a builder for a listener on the Mach service `name`, which can require each client
-    /// to satisfy a code-signing requirement, as [`connection::Listener::builder`] does.
+    /// to meet a [`connection::Requirement`], as [`connection::Listener::builder`] does.
     #[inline]
     pub fn builder<T>(name: &T) -> ListenerBuilder<'_>
     where
@@ -511,8 +511,8 @@ impl Listener {
         }
     }
 
-    /// Returns a builder for an anonymous listener, which can require each client to satisfy a
-    /// code-signing requirement, as [`connection::Listener::anonymous_builder`] does.
+    /// Returns a builder for an anonymous listener, which can require each client to meet a
+    /// [`connection::Requirement`], as [`connection::Listener::anonymous_builder`] does.
     #[inline]
     pub fn anonymous_builder() -> ListenerBuilder<'static> {
         ListenerBuilder {
@@ -597,19 +597,16 @@ pub struct PeerConnectionBuilder<'a> {
 }
 
 impl<'a> PeerConnectionBuilder<'a> {
-    /// Requires the service to satisfy the code-signing `requirement`, as
+    /// Requires the service to meet `requirement`, as
     /// [`connection::PeerConnectionBuilder::peer_requirement`] does. A message or reply that fails
     /// it arrives as an
     /// [`ErrorKind::PeerCodeSigningRequirement`](crate::error::ErrorKind::PeerCodeSigningRequirement)
     /// error.
-    ///
-    /// This corresponds to
-    /// [`xpc_connection_set_peer_code_signing_requirement`](libxpc_sys::xpc_connection_set_peer_code_signing_requirement).
     #[doc(alias = "xpc_connection_set_peer_code_signing_requirement")]
     #[inline]
-    pub fn peer_requirement<T>(self, requirement: &'a T) -> Self
+    pub fn peer_requirement<R>(self, requirement: R) -> Self
     where
-        T: AsRef<CStr> + ?Sized,
+        R: Into<connection::Requirement<'a>>,
     {
         Self {
             builder: self.builder.peer_requirement(requirement),
@@ -636,8 +633,9 @@ impl<'a> PeerConnectionBuilder<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc can't parse the code-signing
-    /// requirement.
+    /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc rejects the requirement, such as
+    /// a code-signing requirement it can't parse, or a [`connection::Requirement`] of another kind
+    /// in an unsigned process.
     #[doc(alias = "xpc_connection_create_mach_service")]
     #[inline]
     pub fn connect(self) -> io::Result<PeerConnection> {
@@ -662,19 +660,16 @@ pub struct EndpointConnectionBuilder<'a> {
 }
 
 impl<'a> EndpointConnectionBuilder<'a> {
-    /// Requires the listener's process to satisfy the code-signing `requirement`, as
+    /// Requires the listener's process to meet `requirement`, as
     /// [`connection::EndpointConnectionBuilder::peer_requirement`] does. A message or reply that
     /// fails it arrives as an
     /// [`ErrorKind::PeerCodeSigningRequirement`](crate::error::ErrorKind::PeerCodeSigningRequirement)
     /// error.
-    ///
-    /// This corresponds to
-    /// [`xpc_connection_set_peer_code_signing_requirement`](libxpc_sys::xpc_connection_set_peer_code_signing_requirement).
     #[doc(alias = "xpc_connection_set_peer_code_signing_requirement")]
     #[inline]
-    pub fn peer_requirement<T>(self, requirement: &'a T) -> Self
+    pub fn peer_requirement<R>(self, requirement: R) -> Self
     where
-        T: AsRef<CStr> + ?Sized,
+        R: Into<connection::Requirement<'a>>,
     {
         Self {
             builder: self.builder.peer_requirement(requirement),
@@ -688,8 +683,9 @@ impl<'a> EndpointConnectionBuilder<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc can't parse the code-signing
-    /// requirement.
+    /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc rejects the requirement, such as
+    /// a code-signing requirement it can't parse, or a [`connection::Requirement`] of another kind
+    /// in an unsigned process.
     #[doc(alias = "xpc_connection_create_from_endpoint")]
     #[inline]
     pub fn connect(self) -> io::Result<PeerConnection> {
@@ -714,17 +710,14 @@ pub struct ListenerBuilder<'a> {
 }
 
 impl<'a> ListenerBuilder<'a> {
-    /// Requires every client to satisfy the code-signing `requirement`, as
+    /// Requires every client to meet `requirement`, as
     /// [`connection::ListenerBuilder::peer_requirement`] does. The listener never yields a client
     /// that fails it.
-    ///
-    /// This corresponds to
-    /// [`xpc_connection_set_peer_code_signing_requirement`](libxpc_sys::xpc_connection_set_peer_code_signing_requirement).
     #[doc(alias = "xpc_connection_set_peer_code_signing_requirement")]
     #[inline]
-    pub fn peer_requirement<T>(self, requirement: &'a T) -> Self
+    pub fn peer_requirement<R>(self, requirement: R) -> Self
     where
-        T: AsRef<CStr> + ?Sized,
+        R: Into<connection::Requirement<'a>>,
     {
         Self {
             builder: self.builder.peer_requirement(requirement),
@@ -741,8 +734,9 @@ impl<'a> ListenerBuilder<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc can't parse the code-signing
-    /// requirement.
+    /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc rejects the requirement, such as
+    /// a code-signing requirement it can't parse, or a [`connection::Requirement`] of another kind
+    /// in an unsigned process.
     #[doc(alias = "xpc_connection_create_mach_service")]
     #[inline]
     pub fn listen(self) -> io::Result<Listener> {

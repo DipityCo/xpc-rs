@@ -32,8 +32,8 @@ pub enum ErrorKind {
     /// The process is about to be terminated.
     #[doc(alias = "XPC_ERROR_TERMINATION_IMMINENT")]
     TerminationImminent,
-    /// The peer doesn't satisfy the connection's code-signing requirement. It arrives in place of
-    /// the peer's message or reply.
+    /// The peer doesn't meet the connection's [peer requirement](crate::connection::Requirement),
+    /// of any kind. It arrives in place of the peer's message or reply.
     #[doc(alias = "XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT")]
     PeerCodeSigningRequirement,
     /// An error without its own variant.

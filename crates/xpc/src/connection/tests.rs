@@ -7,11 +7,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Listener, PeerConnection, on_incoming, on_message};
+use super::{Listener, PeerConnection, Requirement, on_incoming, on_message};
 use crate::{
     error::{Error, ErrorKind},
     low_level::{Event, InactiveConnection, anonymous_listener},
-    message::{Data, Dictionary, Int64, ValueRef},
+    message::{self, Bool, Data, Dictionary, Int64, ValueRef},
     rc::Retained,
     tests::{SIGABRT, in_child, run_in_child, signal_from_child},
 };
@@ -771,6 +771,13 @@ const APPLE_ONLY: &CStr = c"anchor apple";
 /// unsigned, since unsigned code fails every requirement, even `always`. ld64 signs arm64 output
 /// ad hoc with the file name as the identifier, but leaves `x86_64` output unsigned.
 fn own_requirement() -> Option<CString> {
+    own_identifier()
+        .map(|name| CString::new(format!("identifier \"{}\"", name.to_str().unwrap())).unwrap())
+}
+
+/// Returns the signing identifier of this test binary, which the linker signs with its file name,
+/// or `None` when it isn't signed.
+fn own_identifier() -> Option<CString> {
     let exe = std::env::current_exe().unwrap();
     let signed = std::process::Command::new("codesign")
         .arg("-d")
@@ -780,7 +787,22 @@ fn own_requirement() -> Option<CString> {
         .status
         .success();
     let name = exe.file_name().unwrap().to_str().unwrap();
-    signed.then(|| CString::new(format!("identifier \"{name}\"")).unwrap())
+    signed.then(|| CString::new(name).unwrap())
+}
+
+/// Sends a request to `listener` on a connection that requires `requirement`, and returns the
+/// reply's error kind, or `None` when the reply arrives. A requirement libxpc rejects returns the
+/// builder's error kind.
+fn reply_error(
+    listener: &Listener,
+    requirement: Requirement<'_>,
+) -> Result<Option<ErrorKind>, io::ErrorKind> {
+    let client = PeerConnection::endpoint_builder(&listener.endpoint())
+        .peer_requirement(requirement)
+        .connect(|_, _| {})
+        .map_err(|error| error.kind())?;
+    let reply = client.send_message_with_reply_sync(message());
+    Ok(reply.err().map(|error| error.kind()))
 }
 
 fn id(flag: &str) -> u32 {
@@ -948,6 +970,93 @@ fn a_service_that_meets_the_requirement_replies() {
         .unwrap();
     let reply = client.send_message_with_reply_sync(message()).unwrap();
     assert_eq!(echoed_hello(&reply), Some(b"hi".to_vec()));
+}
+
+#[test]
+fn each_requirement_kind_refuses_a_service_without_it() {
+    // An arm64 test binary is signed ad hoc, with no team, entitlements or Apple signature. An
+    // x86_64 one is unsigned, and libxpc rejects every kind but code signing there.
+    let refused = if own_identifier().is_some() {
+        Ok(Some(ErrorKind::PeerCodeSigningRequirement))
+    } else {
+        Err(io::ErrorKind::InvalidInput)
+    };
+    let listener = replying_listener();
+    let lwcr = Dictionary::builder()
+        .insert_string(c"team-identifier", c"8XCUU22SN2")
+        .build();
+    let (admin, role, level) = (
+        Bool::new(true),
+        message::String::new(c"admin"),
+        Int64::new(2),
+    );
+    for requirement in [
+        Requirement::team_identity(None),
+        Requirement::team_identity(Some(c"com.example.helper")),
+        Requirement::platform_identity(None),
+        Requirement::platform_identity(Some(c"com.apple.example")),
+        Requirement::entitlement(c"com.example.missing"),
+        Requirement::entitlement_value(c"com.example.admin", &*admin),
+        Requirement::entitlement_value(c"com.example.role", &*role),
+        Requirement::entitlement_value(c"com.example.level", &level),
+        Requirement::lightweight_code(&lwcr),
+    ] {
+        assert_eq!(
+            reply_error(&listener, requirement),
+            refused,
+            "{requirement:?}"
+        );
+    }
+}
+
+#[test]
+fn a_service_that_meets_a_lightweight_requirement_replies() {
+    let Some(identifier) = own_identifier() else {
+        return;
+    };
+    let lwcr = Dictionary::builder()
+        .insert_string(c"signing-identifier", &identifier)
+        .build();
+    let requirement = Requirement::lightweight_code(&lwcr);
+    assert_eq!(reply_error(&replying_listener(), requirement), Ok(None));
+}
+
+#[test]
+fn an_invalid_lightweight_requirement_is_rejected() {
+    let listener = replying_listener();
+    let endpoint = listener.endpoint();
+    for lwcr in [
+        Dictionary::builder().build(),
+        Dictionary::builder()
+            .insert_int64(c"no-such-fact", 1)
+            .build(),
+    ] {
+        let error = PeerConnection::endpoint_builder(&endpoint)
+            .peer_requirement(Requirement::lightweight_code(&lwcr))
+            .connect(|_, _| {})
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+}
+
+#[test]
+fn a_listener_never_sees_a_client_without_the_entitlement() {
+    let (tx, rx) = mpsc::channel();
+    let listener = Listener::anonymous_builder()
+        .peer_requirement(Requirement::entitlement(c"com.example.missing"))
+        .listen(move |peer| {
+            let _ = tx.send(peer.is_ok());
+        });
+    let Some(_) = own_identifier() else {
+        assert_eq!(listener.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        return;
+    };
+    let listener = listener.unwrap();
+    let client = PeerConnection::connect_endpoint(&listener.endpoint(), |_, _| {});
+
+    let error = client.send_message_with_reply_sync(message()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionInterrupted);
+    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
 }
 
 #[test]
