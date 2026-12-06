@@ -69,6 +69,9 @@ mod dictionary;
 mod endpoint;
 mod fd;
 mod scalar;
+#[cfg(feature = "serde")]
+#[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
+pub mod serde;
 mod string;
 mod uuid;
 

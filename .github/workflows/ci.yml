@@ -57,7 +57,9 @@ jobs:
           toolchain: ${{ matrix.rust }}
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
+      - run: cargo test --workspace --all-features
       - run: cargo test -p xpc --no-default-features
+      - run: cargo test -p xpc --no-default-features --features serde
 
   lint:
     runs-on: ubuntu-latest
@@ -79,12 +81,17 @@ jobs:
       - run: cargo fmt --manifest-path examples/counter/Cargo.toml --check
       - run: cargo fmt --manifest-path crates/libxpc-sys/generate/Cargo.toml --check
       - run: cargo clippy --workspace --all-targets --target aarch64-apple-darwin
+      - run: cargo clippy -p xpc --all-targets --all-features --target aarch64-apple-darwin
       - run: cargo clippy -p xpc --all-targets --no-default-features --target aarch64-apple-darwin
+      - run: >-
+          cargo clippy -p xpc --all-targets --no-default-features --features serde
+          --target aarch64-apple-darwin
       - run: >-
           cargo clippy --manifest-path examples/counter/Cargo.toml --all-targets
           --target aarch64-apple-darwin
       - run: cargo clippy --manifest-path crates/libxpc-sys/generate/Cargo.toml --all-targets
-      - run: cargo doc --workspace --no-deps --target aarch64-apple-darwin
+      # Intra-doc links resolve only with every feature on
+      - run: cargo doc --workspace --no-deps --all-features --target aarch64-apple-darwin
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -100,7 +107,7 @@ jobs:
         with:
           tool: cargo-llvm-cov
       - run: >-
-          cargo llvm-cov -p xpc --summary-only
+          cargo llvm-cov -p xpc --all-features --summary-only
           --fail-under-lines 100 --fail-under-regions 100 --fail-under-functions 100
 
   # ThreadSanitizer checks the unsafe code's thread-safety claims, which the race tests otherwise
@@ -147,8 +154,8 @@ jobs:
           components: rust-src
       - run: cargo test --target ${{ matrix.target }} -p xpc --lib
 
-  # docs.rs builds with nightly, `--cfg docsrs` and each target in the crates' metadata, so the
-  # `doc_cfg` path compiles only there
+  # docs.rs builds with nightly, `--cfg docsrs`, every feature and each target in the crates'
+  # metadata, so the `doc_cfg` path compiles only there
   docs-rs:
     runs-on: ubuntu-latest
     steps:
@@ -158,7 +165,7 @@ jobs:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - run: >-
-          cargo doc --workspace --no-deps
+          cargo doc --workspace --no-deps --all-features
           --target aarch64-apple-darwin --target x86_64-apple-darwin
         env:
           RUSTFLAGS: ""

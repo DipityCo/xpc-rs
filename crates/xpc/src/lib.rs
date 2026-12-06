@@ -92,6 +92,7 @@
 //! ## Crate features
 //!
 //! - `stream`, on by default, enables [`connection::stream`].
+//! - `serde` enables [`message::serde`], which converts serde types to and from dictionaries.
 //!
 //! ## Supported macOS versions
 //!
@@ -104,10 +105,10 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(
-    not(feature = "stream"),
+    not(all(feature = "stream", feature = "serde")),
     allow(
         rustdoc::broken_intra_doc_links,
-        reason = "the docs link to `connection::stream`, which needs the `stream` feature"
+        reason = "the docs link to `connection::stream` and `message::serde`, which need their features"
     )
 )]
 
