@@ -24,4 +24,8 @@ The crate supports the oldest macOS release that GitHub's hosted runners offer, 
 
 The crate doesn't check the macOS version, so it builds and runs on older releases that have every libxpc function it calls. Those releases aren't tested regularly.
 
+## Minimum supported Rust version
+
+The crate builds with Rust 1.90 and later. Raising the minimum needs a release that bumps the minor version, such as 0.1 to 0.2, and never happens in a patch release.
+
 Licensed under MPL-2.0.
