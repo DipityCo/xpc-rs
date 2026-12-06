@@ -205,7 +205,9 @@ struct Flow {
     queued: AtomicUsize,
     /// Replies and barriers not yet resolved.
     pending: AtomicUsize,
-    /// Changes only under `closed`, and is read without it so the common path takes no lock.
+    /// Changes only under `closed`, and is read without it so the common path takes no lock. A read
+    /// without the lock can see `true` while `queued` decides, so it only tells the reader to take
+    /// the lock and check again.
     suspended: AtomicBool,
     /// Whether the stream is gone. libxpc traps on releasing a suspended connection, so a closed
     /// stream never suspends.
