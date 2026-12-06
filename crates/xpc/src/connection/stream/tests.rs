@@ -6,7 +6,7 @@ use std::{
 
 use futures::{StreamExt, executor::block_on};
 
-use super::{Barrier, Flow, Listener, PeerConnection, RESUME_AT, Reply, SUSPEND_AT, forward};
+use super::{Flow, Listener, PeerConnection, RESUME_AT, SUSPEND_AT, forward};
 use crate::{
     connection,
     error::ErrorKind,
@@ -166,17 +166,44 @@ fn a_stream_service_that_fails_the_requirement_is_refused() {
 
 #[test]
 fn a_reply_whose_handler_is_dropped_is_invalid() {
-    let (tx, reply) = futures_channel::oneshot::channel();
-    drop(tx);
-    let error = block_on(Reply { reply }).unwrap_err();
+    let service = Listener::start(anonymous_listener());
+    let client = PeerConnection::start(service.inner.connect());
+    let (handler, reply) = super::reply(&client.flow, &client.connection.conn);
+    drop(handler);
+    assert_eq!(client.flow.pending.load(SeqCst), 0);
+    let error = block_on(reply).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
 }
 
 #[test]
 fn a_barrier_whose_handler_is_dropped_resolves() {
-    let (tx, done) = futures_channel::oneshot::channel();
-    drop(tx);
-    block_on(Barrier { done });
+    let service = Listener::start(anonymous_listener());
+    let client = PeerConnection::start(service.inner.connect());
+    let (handler, barrier) = super::barrier(&client.flow, &client.connection.conn);
+    drop(handler);
+    assert_eq!(client.flow.pending.load(SeqCst), 0);
+    block_on(barrier);
+}
+
+#[test]
+fn a_dropped_reply_or_barrier_settles_its_count_once() {
+    let service = Listener::start(anonymous_listener());
+    let client = PeerConnection::start(service.inner.connect());
+    let pending = || client.flow.pending.load(SeqCst);
+
+    let (handler, reply) = super::reply(&client.flow, &client.connection.conn);
+    assert_eq!(pending(), 1);
+    drop(reply);
+    assert_eq!(pending(), 0);
+    handler(Ok(&Dictionary::builder().build()));
+    assert_eq!(pending(), 0);
+
+    let (handler, barrier) = super::barrier(&client.flow, &client.connection.conn);
+    assert_eq!(pending(), 1);
+    drop(barrier);
+    assert_eq!(pending(), 0);
+    handler();
+    assert_eq!(pending(), 0);
 }
 
 #[test]
@@ -413,6 +440,23 @@ fn a_pending_reply_keeps_a_stream_that_falls_behind_live() {
         Err(ErrorKind::ConnectionInterrupted)
     );
     assert_eq!(peer.flow.pending.load(SeqCst), 0);
+}
+
+#[test]
+fn a_stream_that_drops_its_reply_suspends_again() {
+    let mut service = Listener::start(anonymous_listener());
+    let client = PeerConnection::start(service.inner.connect());
+    flood(&client, 1000);
+    let peer = block_on(service.next()).unwrap().unwrap();
+    assert_suspended(&peer.flow);
+
+    drop(
+        peer.sender()
+            .send_message_with_reply(Dictionary::builder().build()),
+    );
+    assert_eq!(peer.flow.pending.load(SeqCst), 0);
+    wait_until(|| peer.flow.queued.load(SeqCst) > SUSPEND_AT);
+    wait_until(|| peer.flow.suspended.load(SeqCst));
 }
 
 #[test]
