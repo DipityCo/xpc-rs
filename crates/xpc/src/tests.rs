@@ -68,6 +68,7 @@ const _: () = {
     shared::<crate::low_level::Connection>();
     owned::<Retained<Object>>();
     owned::<crate::error::Error>();
+    owned::<crate::service::Transaction>();
 
     generic::<Object>();
 };
