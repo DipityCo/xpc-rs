@@ -59,6 +59,31 @@ xpc_object! {
 static RECEIVED_LOCKS: [UnfairLock; 64] = [const { UnfairLock(UnsafeCell::new(0)) }; 64];
 
 /// A builder for a [`Dictionary`].
+///
+/// A built dictionary doesn't change. To send an amended copy, collect its entries into a new
+/// builder. A later insert replaces the value already there for its key.
+///
+/// # Examples
+///
+/// ```
+/// use xpc::message::{Dictionary, DictionaryBuilder};
+///
+/// let request = Dictionary::builder()
+///     .insert_string(c"op", c"read")
+///     .insert_bool(c"interactive", true)
+///     .build();
+///
+/// let next = request
+///     .iter()
+///     .collect::<DictionaryBuilder>()
+///     .insert_string(c"op", c"next")
+///     .insert_uint64(c"offset", 4096)
+///     .build();
+///
+/// assert_eq!(next.get_string(c"op"), Some(c"next"));
+/// assert_eq!(next.get_bool(c"interactive"), Some(true));
+/// assert_eq!(request.get_string(c"op"), Some(c"read"));
+/// ```
 #[derive(Debug)]
 #[must_use = "a builder does nothing until it is built"]
 pub struct DictionaryBuilder {
