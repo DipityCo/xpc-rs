@@ -1189,8 +1189,35 @@ fn offer(name: &str) -> Option<SlotGuard> {
     is_marker(name).then(|| SlotGuard::new(Slot::Offered))
 }
 
+/// Reads the scalar a method expects without going through [`Deserializer::deserialize_any`],
+/// which stays the fallback for every other type and gives the same result for this one. Each
+/// primitive field takes this path, and `deserialize_any` is too large to inline.
+macro_rules! scalars {
+    ($($method:ident: $ty:ident => $visit:ident,)*) => {
+        $(
+            #[inline]
+            fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+                match self.value {
+                    ValueRef::$ty(v) => visitor.$visit(v.value()),
+                    _ => self.deserialize_any_cold(visitor),
+                }
+            }
+        )*
+    };
+}
+
 struct ValueDeserializer<'de> {
     value: ValueRef<'de>,
+}
+
+impl<'de> ValueDeserializer<'de> {
+    /// Keeps [`Deserializer::deserialize_any`] out of a scalar's fast path, which would otherwise
+    /// take on its stack frame.
+    #[cold]
+    #[inline(never)]
+    fn deserialize_any_cold<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        self.deserialize_any(visitor)
+    }
 }
 
 impl<'de> Deserializer<'de> for ValueDeserializer<'de> {
@@ -1269,9 +1296,22 @@ impl<'de> Deserializer<'de> for ValueDeserializer<'de> {
         visitor.visit_unit()
     }
 
+    scalars! {
+        deserialize_bool: Bool => visit_bool,
+        deserialize_i8: Int64 => visit_i64,
+        deserialize_i16: Int64 => visit_i64,
+        deserialize_i32: Int64 => visit_i64,
+        deserialize_i64: Int64 => visit_i64,
+        deserialize_u8: Uint64 => visit_u64,
+        deserialize_u16: Uint64 => visit_u64,
+        deserialize_u32: Uint64 => visit_u64,
+        deserialize_u64: Uint64 => visit_u64,
+        deserialize_f32: Double => visit_f64,
+        deserialize_f64: Double => visit_f64,
+    }
+
     serde_core::forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf unit
-        seq tuple tuple_struct map struct identifier
+        i128 u128 char str string bytes byte_buf unit seq tuple tuple_struct map struct identifier
     }
 }
 
