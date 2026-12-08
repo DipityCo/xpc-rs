@@ -84,10 +84,12 @@ impl<T: XpcObject> Retained<T> {
     #[doc(alias = "xpc_retain")]
     #[must_use]
     pub fn retain(obj: &T) -> Self {
-        let ptr = NonNull::from(obj);
         // SAFETY: `obj` borrows a live XPC object
-        unsafe { xpc_retain(ptr.as_ptr().cast()) };
-        Self { ptr }
+        let ptr = unsafe { xpc_retain(NonNull::from(obj).as_ptr().cast()) };
+        Self {
+            // SAFETY: `xpc_retain` returns the object it was given, which isn't null
+            ptr: unsafe { NonNull::new_unchecked(ptr.cast()) },
+        }
     }
 
     /// Takes ownership of one retain on the object at `ptr`, as [`into_raw`](Self::into_raw)
