@@ -25,3 +25,16 @@ fn from_raw_checks_type() {
     let ptr = unsafe { xpc_data_create(c"hello".as_ptr().cast(), 5) };
     let _: Retained<Dictionary> = unsafe { Retained::from_raw(ptr) };
 }
+
+#[test]
+fn retain_and_clone_share_the_object_and_keep_it_alive() {
+    let original = Data::new(b"hello");
+    let retained = Retained::retain(&*original);
+    let cloned = retained.clone();
+    assert_eq!(retained.as_ptr(), original.as_ptr());
+    assert_eq!(cloned.as_ptr(), original.as_ptr());
+
+    drop(original);
+    drop(retained);
+    assert_eq!(cloned.as_slice(), b"hello");
+}
