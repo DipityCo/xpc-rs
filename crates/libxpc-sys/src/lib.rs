@@ -32,6 +32,18 @@
 //! C macros that name a global, such as `XPC_TYPE_DICTIONARY`, have no binding, and
 //! `&raw const _xpc_type_dictionary` takes the global's address instead. [`XPC_ARRAY_APPEND`]
 //! replaces the C macro of the same name.
+//!
+//! ## Versioning
+//!
+//! The bindings follow the SDK they're generated from. While the crate is 0.x, a regeneration that
+//! only adds items is a patch release, such as 0.1.0 to 0.1.1, and one that changes or removes any
+//! item is a minor release, such as 0.1 to 0.2. After 1.0, additions are minor releases, and
+//! changes or removals are major ones.
+//!
+//! ## Minimum supported Rust version
+//!
+//! The crate builds with Rust 1.90 and later. Raising the minimum needs a release that bumps the
+//! minor version, such as 0.1 to 0.2, and never happens in a patch release.
 
 #![no_std]
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]

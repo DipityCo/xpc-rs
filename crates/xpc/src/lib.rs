@@ -48,6 +48,10 @@
 //! [`Retained::from_raw`](rc::Retained::from_raw) and [`into_raw`](rc::Retained::into_raw) move
 //! objects between the two.
 //!
+//! [`sys`] is part of this crate's API. The crate moves to a `libxpc-sys` release that changes or
+//! removes items only in a breaking release of its own, so code that calls through [`sys`] breaks
+//! no sooner than other code that uses this crate.
+//!
 //! ## Examples
 //!
 //! A client that sends a request and waits for its reply:
@@ -101,6 +105,11 @@
 //!
 //! The crate doesn't check the macOS version, so it builds and runs on older releases that have
 //! every libxpc function it calls. Those releases aren't tested regularly.
+//!
+//! ## Minimum supported Rust version
+//!
+//! The crate builds with Rust 1.90 and later. Raising the minimum needs a release that bumps the
+//! minor version, such as 0.1 to 0.2, and never happens in a patch release.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(
