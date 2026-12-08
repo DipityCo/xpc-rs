@@ -404,7 +404,7 @@ impl PeerConnection {
     #[must_use]
     #[inline]
     pub fn pid(&self) -> Option<i32> {
-        self.peer(Connection::pid)
+        peer_pid(&self.conn)
     }
 
     /// Returns the effective user ID of the peer when the connection was made, or `None` while
@@ -885,7 +885,7 @@ impl IncomingConnection {
     #[must_use]
     #[inline]
     pub fn pid(&self) -> Option<i32> {
-        peer(self.inactive.connection(), Connection::pid)
+        peer_pid(self.inactive.connection())
     }
 
     /// Returns the effective user ID of the client when it connected, as
@@ -922,12 +922,18 @@ impl IncomingConnection {
     }
 }
 
-/// Reads a credential of the peer on `conn`. libxpc reports PID 0, which no peer process can have,
-/// until it knows the peer. The other credentials mean nothing until then, and an euid of 0 would
-/// read as root.
+/// Returns the PID of the peer on `conn`. libxpc reports PID 0, which no peer process can have,
+/// until it knows the peer.
+#[inline]
+fn peer_pid(conn: &Connection) -> Option<i32> {
+    Some(conn.pid()).filter(|&pid| pid != 0)
+}
+
+/// Reads a credential of the peer on `conn`. The credentials mean nothing until libxpc knows the
+/// peer, and an euid of 0 would read as root.
 #[inline]
 fn peer<T>(conn: &Connection, credential: impl FnOnce(&Connection) -> T) -> Option<T> {
-    (conn.pid() != 0).then(|| credential(conn))
+    peer_pid(conn).map(|_| credential(conn))
 }
 
 /// A builder for a [`PeerConnection`] to a Mach service, from [`PeerConnection::builder`].
