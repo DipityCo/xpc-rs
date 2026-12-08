@@ -67,25 +67,25 @@ impl State {
                     *count = count.saturating_add(request.get_int64(BY).unwrap_or(1));
                     *count
                 };
-                reply.insert_int64(VALUE, value).send();
+                reply.insert(VALUE, value).send();
                 self.publish(name, value);
             }
             (Some(b"get"), Some(name)) => match self.counts.lock().unwrap().get(name) {
-                Some(&value) => reply.insert_int64(VALUE, value).send(),
-                None => reply.insert_string(ERROR, c"no such counter").send(),
+                Some(&value) => reply.insert(VALUE, value).send(),
+                None => reply.insert(ERROR, c"no such counter").send(),
             },
             (Some(b"watch"), _) => {
                 self.watchers.lock().unwrap().insert(connection.sender());
                 reply.send();
             }
-            _ => reply.insert_string(ERROR, c"unknown request").send(),
+            _ => reply.insert(ERROR, c"unknown request").send(),
         }
     }
 
     fn publish(&self, name: &CStr, value: i64) {
         let update = Dictionary::builder()
-            .insert_string(NAME, name)
-            .insert_int64(VALUE, value)
+            .insert(NAME, name)
+            .insert(VALUE, value)
             .build();
         // A watcher whose client leaves mid-publish fails to send, which drops it from the set
         self.watchers

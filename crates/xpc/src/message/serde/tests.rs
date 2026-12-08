@@ -392,9 +392,7 @@ fn map_keys_must_be_strings() {
         write_err(BTreeMap::from([(None::<&str>, 2)])),
         "v: a map key must serialize as a string, not `None`"
     );
-    assert!(
-        read::<BTreeMap<u32, u32>>(Dictionary::builder().insert_int64(c"1", 1).build()).is_err()
-    );
+    assert!(read::<BTreeMap<u32, u32>>(Dictionary::builder().insert(c"1", 1).build()).is_err());
 }
 
 #[test]
@@ -437,8 +435,8 @@ fn borrowed_fields_point_into_the_dictionary() {
     }
 
     let dict = Dictionary::builder()
-        .insert_string(c"text", c"hello")
-        .insert_data(c"bytes", b"raw")
+        .insert(c"text", c"hello")
+        .insert(c"bytes", b"raw")
         .build();
     let borrowed: Borrowed<'_> = from_dictionary(&dict).unwrap();
     assert_eq!(borrowed.text, "hello");
@@ -461,9 +459,9 @@ fn text_that_isnt_utf8_fails() {
         "v: invalid value: byte array, expected a string"
     );
     assert!(read_err::<Shape>(invalid()).starts_with("v: a string isn't UTF-8"));
-    let variant = Dictionary::builder().insert_int64(c"\xff", 1).build();
+    let variant = Dictionary::builder().insert(c"\xff", 1).build();
     assert!(read_err::<Shape>(variant).starts_with("v: a string isn't UTF-8"));
-    let key = Dictionary::builder().insert_int64(c"\xff", 1).build();
+    let key = Dictionary::builder().insert(c"\xff", 1).build();
     assert_eq!(
         from_dictionary::<BTreeMap<std::string::String, i64>>(&key)
             .unwrap_err()
@@ -484,8 +482,8 @@ fn keys_that_arent_utf8_read_as_bytes() {
     }
 
     let dict = Dictionary::builder()
-        .insert_string(c"name", c"n")
-        .insert_int64(c"\xff", 1)
+        .insert(c"name", c"n")
+        .insert(c"\xff", 1)
         .build();
     assert_eq!(from_dictionary::<Inner>(&dict).unwrap().name, "n");
     assert!(
@@ -494,7 +492,7 @@ fn keys_that_arent_utf8_read_as_bytes() {
             .to_string()
             .starts_with("\u{fffd}: unknown field")
     );
-    let dict = Dictionary::builder().insert_int64(c"\xff", 1).build();
+    let dict = Dictionary::builder().insert(c"\xff", 1).build();
     let keys = from_dictionary::<BTreeMap<std::ffi::CString, i64>>(&dict).unwrap();
     assert_eq!(keys.get(c"\xff"), Some(&1));
 }
@@ -518,12 +516,12 @@ fn byte_fields_read_text_that_isnt_utf8() {
 #[test]
 fn any_reads_every_plain_type() {
     let dict = Dictionary::builder()
-        .insert_bool(c"bool", true)
-        .insert_int64(c"int", -1)
-        .insert_uint64(c"uint", 1)
-        .insert_double(c"double", 0.5)
-        .insert_string(c"string", c"s")
-        .insert(c"array", Array::builder().push_int64(1).build())
+        .insert(c"bool", true)
+        .insert(c"int", -1)
+        .insert(c"uint", 1_u64)
+        .insert(c"double", 0.5)
+        .insert(c"string", c"s")
+        .insert(c"array", Array::builder().push(1).build())
         .insert(c"null", Null::new())
         .insert(c"dict", Dictionary::builder().build())
         .build();
@@ -596,8 +594,8 @@ fn enums_read_both_forms() {
         "v: expected an enum as a string or a dictionary with one key, found int64"
     );
     let two_keys = Dictionary::builder()
-        .insert_int64(c"a", 1)
-        .insert_int64(c"b", 2)
+        .insert(c"a", 1)
+        .insert(c"b", 2)
         .build();
     assert_eq!(
         read_err::<Shape>(two_keys),
@@ -616,16 +614,13 @@ fn enums_read_both_forms() {
         "v.Circle: invalid type: string \"x\", expected f64"
     );
     assert_eq!(
-        read_err::<Shape>(tagged(
-            c"Line",
-            Array::builder().push_int64(1).build().into()
-        )),
+        read_err::<Shape>(tagged(c"Line", Array::builder().push(1).build().into())),
         "v.Line: invalid length 1, expected tuple variant Shape::Line with 2 elements"
     );
     assert_eq!(
         read_err::<Shape>(tagged(
             c"Rect",
-            Dictionary::builder().insert_int64(c"w", 1).build().into()
+            Dictionary::builder().insert(c"w", 1).build().into()
         )),
         "v.Rect: missing field `h`"
     );
@@ -634,7 +629,7 @@ fn enums_read_both_forms() {
 
 #[test]
 fn arrays_must_not_have_extra_values() {
-    let array = || Array::builder().push_int64(1).push_int64(2).push_int64(3);
+    let array = || Array::builder().push(1).push(2).push(3);
     assert_eq!(
         read_err::<(u32, u32)>(array().build()),
         "v: invalid length 3, expected 2 values"
@@ -659,11 +654,11 @@ fn errors_name_their_path() {
     }
 
     let items = Array::builder()
-        .push(Dictionary::builder().insert_string(c"name", c"a").build())
-        .push(Dictionary::builder().insert_int64(c"name", 5).build())
+        .push(Dictionary::builder().insert(c"name", c"a").build())
+        .push(Dictionary::builder().insert(c"name", 5).build())
         .build();
     let grid = Array::builder()
-        .push(Array::builder().push_int64(1).build())
+        .push(Array::builder().push(1).build())
         .build();
     let dict = Dictionary::builder()
         .insert(c"items", &items)
@@ -675,8 +670,8 @@ fn errors_name_their_path() {
     );
 
     let grid = Array::builder()
-        .push(Array::builder().push_int64(1).build())
-        .push(Array::builder().push_int64(2).push_int64(300).build())
+        .push(Array::builder().push(1).build())
+        .push(Array::builder().push(2).push(300).build())
         .build();
     let dict = Dictionary::builder()
         .insert(c"items", Array::builder().build())
@@ -790,7 +785,7 @@ fn xpc_type_fields_check_the_type() {
 #[test]
 fn unknown_fields_skip_xpc_types() {
     let dict = Dictionary::builder()
-        .insert_string(c"name", c"n")
+        .insert(c"name", c"n")
         .insert(c"fd", dev_null())
         .build();
     let inner: Inner = from_dictionary(&dict).unwrap();
@@ -1347,7 +1342,7 @@ fn a_map_value_deserialized_without_its_key_is_an_error() {
         }
     }
 
-    let dict = Dictionary::builder().insert_int64(c"v", 1).build();
+    let dict = Dictionary::builder().insert(c"v", 1).build();
     assert_eq!(
         from_dictionary::<ReadsValueTwice>(&dict)
             .err()
@@ -1623,7 +1618,7 @@ fn byte_fields_read_data_and_strings() {
         Owned { v: b"raw".to_vec() }
     );
 
-    let string = Dictionary::builder().insert_string(c"v", c"raw").build();
+    let string = Dictionary::builder().insert(c"v", c"raw").build();
     assert_eq!(
         from_dictionary::<Borrowed<'_>>(&string).unwrap(),
         Borrowed { v: b"raw" }
@@ -1883,7 +1878,7 @@ fn conversions_match_serde_json() {
         json::<f32>(&format!("{:e}", f64::MAX))
     );
 
-    let array = Array::builder().push_uint64(3).push_uint64(4).build();
+    let array = Array::builder().push(3_u64).push(4_u64).build();
     assert_eq!(read::<Size>(&array).unwrap(), json::<Size>("[3, 4]"));
     let variant = Dictionary::builder().insert(c"Rect", &array).build();
     assert_eq!(
@@ -1895,7 +1890,7 @@ fn conversions_match_serde_json() {
         read::<std::string::String>(Data::new(b"resize")).unwrap(),
         "resize"
     );
-    let numbers = single(Array::builder().push_uint64(1).build());
+    let numbers = single(Array::builder().push(1_u64).build());
     assert_eq!(
         from_dictionary::<Owned>(&numbers).unwrap(),
         json::<Owned>(r#"{"v": [1]}"#)
@@ -1911,7 +1906,7 @@ fn untyped_values_pass_through_this_modules_functions() {
 
     let dict = Dictionary::builder()
         .insert(c"fd", dev_null())
-        .insert_uint64(c"small", 5)
+        .insert(c"small", 5_u64)
         .build();
     let value = from_dictionary::<Value>(&dict).unwrap();
     let Value::Dictionary(read) = &value else {
@@ -1961,14 +1956,14 @@ fn untyped_values_keep_types_without_a_variant() {
 fn untyped_values_serialize_to_their_serde_forms() {
     use serde_json::json;
 
-    let list = Array::builder().push_int64(-1).push(Null::new()).build();
+    let list = Array::builder().push(-1).push(Null::new()).build();
     let dict = Dictionary::builder()
-        .insert_bool(c"bool", true)
-        .insert_int64(c"int", -2)
-        .insert_uint64(c"uint", u64::MAX)
-        .insert_double(c"double", 1.5)
-        .insert_string(c"string", c"text")
-        .insert_data(c"data", &[1, 2])
+        .insert(c"bool", true)
+        .insert(c"int", -2)
+        .insert(c"uint", u64::MAX)
+        .insert(c"double", 1.5)
+        .insert(c"string", c"text")
+        .insert(c"data", [1, 2])
         .insert(c"null", Null::new())
         .insert(c"list", &list)
         .insert(c"uuid", Uuid::new(UUID))
@@ -2008,7 +2003,7 @@ fn untyped_values_serialize_to_their_serde_forms() {
     );
     assert_eq!(err(unwrapped().into()), "an XPC error has no serde form");
     assert!(err(String::new(c"\xff").into()).starts_with("a string isn't UTF-8"));
-    let key = Dictionary::builder().insert_bool(c"\xff", true).build();
+    let key = Dictionary::builder().insert(c"\xff", true).build();
     assert!(err(key.into()).starts_with("a string isn't UTF-8"));
 }
 
@@ -2081,8 +2076,8 @@ fn round_trips_through_other_formats_keep_what_the_format_keeps() {
     }
 
     let dict = Dictionary::builder()
-        .insert_uint64(c"count", 42)
-        .insert_data(c"blob", b"\x01\x02")
+        .insert(c"count", 42_u64)
+        .insert(c"blob", b"\x01\x02")
         .insert(c"id", Uuid::new(UUID))
         .insert(c"at", Date::from_unix_nanos(9))
         .build();
@@ -2369,7 +2364,7 @@ fn flattened_untyped_values_keep_their_childrens_types() {
 
     // Serde buffers a flattened field on the way in, where it can't hold an fd
     let with_fd = Dictionary::builder()
-        .insert_string(c"op", c"open")
+        .insert(c"op", c"open")
         .insert(c"fd", dev_null())
         .build();
     let err = from_dictionary::<Request>(&with_fd)
@@ -2381,7 +2376,7 @@ fn flattened_untyped_values_keep_their_childrens_types() {
         "{err}"
     );
 
-    let odd_key = Dictionary::builder().insert_bool(c"\xff", true).build();
+    let odd_key = Dictionary::builder().insert(c"\xff", true).build();
     let err = to_dictionary(&Request {
         op: "open".into(),
         extra: odd_key.into(),
@@ -2391,7 +2386,7 @@ fn flattened_untyped_values_keep_their_childrens_types() {
     assert!(err.to_string().contains("isn't UTF-8"), "{err}");
 
     let plain = Dictionary::builder()
-        .insert_string(c"op", c"open")
+        .insert(c"op", c"open")
         .insert(c"id", Uuid::new(UUID))
         .build();
     let read = from_dictionary::<Request>(&plain).unwrap();

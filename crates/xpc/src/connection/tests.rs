@@ -52,7 +52,7 @@ fn replying_listener() -> Listener {
                         let again = request.create_reply().is_some();
                         reply
                             .insert(c"echo", request)
-                            .insert_bool(c"again", again)
+                            .insert(c"again", again)
                             .send();
                     }
                     None => conn.send_message(request),
@@ -303,9 +303,9 @@ fn a_received_message_can_be_walked() {
 
     let client = PeerConnection::start(listener.connect(), |_, _| {});
     let message = Dictionary::builder()
-        .insert_int64(c"a", 1)
-        .insert_int64(c"b", 2)
-        .insert_int64(c"c", 3)
+        .insert(c"a", 1)
+        .insert(c"b", 2)
+        .insert(c"c", 3)
         .build();
     client.send_message(message);
     let (keys, two) = rx.recv_timeout(TIMEOUT).unwrap();
@@ -347,8 +347,8 @@ fn handlers_keep_state_without_a_lock() {
             if message.is_ok() {
                 seen.set(seen.get() + 1);
                 let reply = Dictionary::builder()
-                    .insert_int64(c"client", client)
-                    .insert_int64(c"seen", seen.get())
+                    .insert(c"client", client)
+                    .insert(c"seen", seen.get())
                     .build();
                 conn.send_message(reply);
             }
@@ -983,7 +983,7 @@ fn each_requirement_kind_refuses_a_service_without_it() {
     };
     let listener = replying_listener();
     let lwcr = Dictionary::builder()
-        .insert_string(c"team-identifier", c"8XCUU22SN2")
+        .insert(c"team-identifier", c"8XCUU22SN2")
         .build();
     let (admin, role, level) = (
         Bool::new(true),
@@ -1015,7 +1015,7 @@ fn a_service_that_meets_a_lightweight_requirement_replies() {
         return;
     };
     let lwcr = Dictionary::builder()
-        .insert_string(c"signing-identifier", &identifier)
+        .insert(c"signing-identifier", &identifier)
         .build();
     let requirement = Requirement::lightweight_code(&lwcr);
     assert_eq!(reply_error(&replying_listener(), requirement), Ok(None));
@@ -1027,9 +1027,7 @@ fn an_invalid_lightweight_requirement_is_rejected() {
     let endpoint = listener.endpoint();
     for lwcr in [
         Dictionary::builder().build(),
-        Dictionary::builder()
-            .insert_int64(c"no-such-fact", 1)
-            .build(),
+        Dictionary::builder().insert(c"no-such-fact", 1).build(),
     ] {
         let error = PeerConnection::endpoint_builder(&endpoint)
             .peer_requirement(Requirement::lightweight_code(&lwcr))

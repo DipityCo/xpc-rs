@@ -66,7 +66,7 @@ pub(crate) fn debug_assert_is<T: XpcObject>(obj: &Object) {
 ///
 /// use xpc::message::Dictionary;
 ///
-/// let message = Dictionary::builder().insert_int64(c"width", 800).build();
+/// let message = Dictionary::builder().insert(c"width", 800).build();
 /// let shared = message.clone();
 /// let width = thread::spawn(move || shared.get_int64(c"width")).join().unwrap();
 /// assert_eq!(width, Some(800));
@@ -127,7 +127,7 @@ impl<T: XpcObject> Retained<T> {
     /// ```
     /// use xpc::{message::Dictionary, rc::Retained, sys};
     ///
-    /// let dict = Dictionary::builder().insert_int64(c"n", 1).build();
+    /// let dict = Dictionary::builder().insert(c"n", 1).build();
     /// let ptr = Retained::into_raw(dict);
     /// // SAFETY: `ptr` is a live dictionary
     /// assert_eq!(unsafe { sys::xpc_dictionary_get_count(ptr) }, 1);

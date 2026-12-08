@@ -51,13 +51,13 @@ fn cast_unchecked_checks_type() {
 
 #[test]
 fn as_ptr_reaches_the_raw_bindings() {
-    let dict = Dictionary::builder().insert_int64(c"n", 1).build();
+    let dict = Dictionary::builder().insert(c"n", 1).build();
     assert_eq!(unsafe { sys::xpc_dictionary_get_count(dict.as_ptr()) }, 1);
 }
 
 #[test]
 fn a_retain_round_trips_through_a_raw_pointer() {
-    let dict = Dictionary::builder().insert_int64(c"n", 1).build();
+    let dict = Dictionary::builder().insert(c"n", 1).build();
     let ptr = dict.as_ptr();
     let raw = Retained::into_raw(dict);
     assert_eq!(raw, ptr);

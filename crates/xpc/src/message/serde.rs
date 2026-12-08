@@ -151,8 +151,8 @@
 //! use xpc::message::Dictionary;
 //!
 //! let dict = Dictionary::builder()
-//!     .insert_string(c"name", c"counter")
-//!     .insert_int64(c"count", 3)
+//!     .insert(c"name", c"counter")
+//!     .insert(c"count", 3)
 //!     .build();
 //! let logged = serde_json::to_value(&dict)?;
 //! assert_eq!(logged, json!({ "name": "counter", "count": 3 }));
@@ -228,8 +228,8 @@
 //!
 //! # fn main() -> Result<(), xpc::message::serde::Error> {
 //! let message = Dictionary::builder()
-//!     .insert_string(c"name", c"resize")
-//!     .insert_int64(c"width", 800)
+//!     .insert(c"name", c"resize")
+//!     .insert(c"width", 800)
 //!     .build();
 //!
 //! let command: Command<'_> = from_dictionary(&message)?;
@@ -240,9 +240,8 @@
 //! ```
 
 use std::{
-    borrow::Cow,
     cell::Cell,
-    ffi::{CStr, CString},
+    ffi::CStr,
     fmt,
     marker::PhantomData,
     mem::{self, ManuallyDrop},
@@ -266,7 +265,7 @@ use crate::{
     message::{
         Array, ArrayBuilder, ArrayIter, Bool, Data, Date, Dictionary, DictionaryBuilder,
         DictionaryIter, Double, Endpoint, Fd, Int64, Null, String as XpcString, Uint64, Uuid,
-        ValueRef,
+        ValueRef, convert::with_c_str,
     },
     object::Object,
     rc::{Retained, XpcObject},
@@ -748,23 +747,9 @@ fn map_key(out: Out) -> Result<Retained<XpcString>, Error> {
     }
 }
 
-/// The longest text, nul included, that [`c_text`] copies on the stack.
-const STACK_TEXT: usize = 64;
-
-/// Copies `text` to a C string in `buf`, or on the heap when it doesn't fit.
-fn c_text<'a>(text: &str, buf: &'a mut [u8; STACK_TEXT]) -> Result<Cow<'a, CStr>, Error> {
-    let nul = || Error::new("a string or key can't contain a nul");
-    let len = text.len();
-    match buf.get_mut(..=len) {
-        Some(stack) => {
-            stack[..len].copy_from_slice(text.as_bytes());
-            stack[len] = 0;
-            CStr::from_bytes_with_nul(stack)
-                .map(Cow::Borrowed)
-                .map_err(|_| nul())
-        }
-        None => CString::new(text).map(Cow::Owned).map_err(|_| nul()),
-    }
+/// The error for a string or key that holds a nul.
+fn nul() -> Error {
+    Error::new("a string or key can't contain a nul")
 }
 
 /// Wraps `obj` as `{variant: obj}`, or returns it unchanged when `variant` is `None`.
@@ -779,9 +764,10 @@ fn tag(variant: Option<&str>, obj: Retained<Object>) -> Result<Out, Error> {
     let Some(variant) = variant else {
         return Ok(Some(obj));
     };
-    let mut buf = [0; STACK_TEXT];
-    let key = c_text(variant, &mut buf)?;
-    Ok(Some(Dictionary::builder().insert(&key, obj).build().into()))
+    with_c_str(variant, |key| {
+        Some(Dictionary::builder().insert(key, obj).build().into())
+    })
+    .map_err(|_| nul())
 }
 
 struct ValueSerializer;
@@ -858,8 +844,7 @@ impl Serializer for ValueSerializer {
     }
 
     fn serialize_str(self, v: &str) -> Result<Out, Error> {
-        let mut buf = [0; STACK_TEXT];
-        c_text(v, &mut buf).map(|text| Some(XpcString::new(&text).into()))
+        with_c_str(v, |text| Some(XpcString::new(text).into())).map_err(|_| nul())
     }
 
     fn serialize_bytes(self, v: &[u8]) -> Result<Out, Error> {
@@ -1101,8 +1086,7 @@ impl DictionarySerializer {
         let Some(obj) = out else {
             return Ok(());
         };
-        let mut buf = [0; STACK_TEXT];
-        self.put(&c_text(key, &mut buf)?, obj)
+        with_c_str(key, |key| self.put(key, obj)).map_err(|_| nul())?
     }
 
     /// Adds an entry, failing when the key is already there, as when a struct field and a

@@ -67,7 +67,7 @@ fn a_received_message_can_be_sent_and_copied() {
             let _ = peer.activate(|conn, event| {
                 if let Event::Message(message) = event {
                     match message.create_reply() {
-                        Some(reply) => reply.insert_bool(c"replied", true).send(),
+                        Some(reply) => reply.insert(c"replied", true).send(),
                         None => conn.send_message(message),
                     }
                 }
@@ -81,7 +81,7 @@ fn a_received_message_can_be_sent_and_copied() {
         }
     });
 
-    client.send_message(Dictionary::builder().insert_int64(c"n", 1).build());
+    client.send_message(Dictionary::builder().insert(c"n", 1).build());
     let received = rx.recv_timeout(TIMEOUT).unwrap();
     assert_eq!(received.copy().get_int64(c"n"), Some(1));
 
@@ -126,7 +126,7 @@ fn events_follow_libxpcs_lifecycle() {
         });
     });
 
-    client.send_message(Dictionary::builder().insert_int64(c"n", 7).build());
+    client.send_message(Dictionary::builder().insert(c"n", 7).build());
     assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), Ok(Some(7)));
 
     // Dropping the last `Retained` leaves the connection open, so only `cancel` ends it
@@ -315,7 +315,7 @@ fn concurrent_sends_of_one_received_message_all_arrive() {
     });
 
     for n in 0..RACE_ROUNDS {
-        client.send_message(Dictionary::builder().insert_int64(c"n", n).build());
+        client.send_message(Dictionary::builder().insert(c"n", n).build());
         for _ in 0..race_threads() {
             assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), Some(n));
         }
@@ -340,7 +340,7 @@ fn debug_of_a_received_message_races_its_reply_safely() {
                         scope.spawn(|| {
                             barrier.wait();
                             if let Some(reply) = message.create_reply() {
-                                reply.insert_bool(c"replied", true).send();
+                                reply.insert(c"replied", true).send();
                             }
                         });
                     });
@@ -352,7 +352,7 @@ fn debug_of_a_received_message_races_its_reply_safely() {
 
     for n in 0..RACE_ROUNDS {
         let reply = client
-            .send_message_with_reply_sync(Dictionary::builder().insert_int64(c"n", n).build())
+            .send_message_with_reply_sync(Dictionary::builder().insert(c"n", n).build())
             .unwrap();
         assert_eq!(reply.get_bool(c"replied"), Some(true));
     }
@@ -368,7 +368,7 @@ fn debug_of_a_container_locks_the_received_messages_in_it() {
                 if let Event::Message(message) = event {
                     let message = message.to_owned();
                     // Holding the message twice checks that its lock is taken once
-                    let list = Array::builder().push(&message).push_int64(1).build();
+                    let list = Array::builder().push(&message).push(1).build();
                     let container = Dictionary::builder()
                         .insert(c"message", &message)
                         .insert(c"list", &list)
@@ -384,7 +384,7 @@ fn debug_of_a_container_locks_the_received_messages_in_it() {
                         scope.spawn(|| {
                             barrier.wait();
                             if let Some(reply) = message.create_reply() {
-                                reply.insert_bool(c"replied", true).send();
+                                reply.insert(c"replied", true).send();
                             }
                         });
                     });
@@ -396,7 +396,7 @@ fn debug_of_a_container_locks_the_received_messages_in_it() {
 
     for n in 0..RACE_ROUNDS {
         let reply = client
-            .send_message_with_reply_sync(Dictionary::builder().insert_int64(c"n", n).build())
+            .send_message_with_reply_sync(Dictionary::builder().insert(c"n", n).build())
             .unwrap();
         assert_eq!(reply.get_bool(c"replied"), Some(true));
     }
@@ -416,7 +416,7 @@ fn a_reply_racing_a_send_answers_once() {
                         scope.spawn(|| {
                             barrier.wait();
                             if let Some(reply) = message.create_reply() {
-                                reply.insert_bool(c"replied", true).send();
+                                reply.insert(c"replied", true).send();
                             }
                         });
                         scope.spawn(|| {
@@ -438,7 +438,7 @@ fn a_reply_racing_a_send_answers_once() {
     for n in 0..RACE_ROUNDS {
         let (reply_tx, reply_rx) = mpsc::channel();
         client.send_message_with_reply(
-            Dictionary::builder().insert_int64(c"n", n).build(),
+            Dictionary::builder().insert(c"n", n).build(),
             move |reply| {
                 let reply = reply.unwrap();
                 let _ = reply_tx.send((reply.get_bool(c"replied"), reply.get_int64(c"n")));
@@ -544,7 +544,7 @@ fn a_handler_on_a_concurrent_queue_runs_one_event_at_a_time() {
                     let next = seen + 1;
                     thread::sleep(Duration::from_micros(50));
                     seen = next;
-                    conn.send_message(Dictionary::builder().insert_int64(c"seen", seen).build());
+                    conn.send_message(Dictionary::builder().insert(c"seen", seen).build());
                 }
             });
         }

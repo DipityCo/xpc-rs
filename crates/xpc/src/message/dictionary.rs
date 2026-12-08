@@ -14,16 +14,13 @@ use libxpc_sys::{
     xpc_connection_send_message, xpc_copy, xpc_dictionary_apply, xpc_dictionary_create,
     xpc_dictionary_create_reply, xpc_dictionary_get_count, xpc_dictionary_get_remote_connection,
     xpc_dictionary_get_string, xpc_dictionary_get_uuid, xpc_dictionary_get_value,
-    xpc_dictionary_set_bool, xpc_dictionary_set_data, xpc_dictionary_set_date,
-    xpc_dictionary_set_double, xpc_dictionary_set_int64, xpc_dictionary_set_string,
-    xpc_dictionary_set_uint64, xpc_dictionary_set_uuid, xpc_dictionary_set_value,
 };
 
 use crate::{
     block::with_stack_applier_block,
     message::{
-        Array, AsValue, Bool, Data, Date, Double, Endpoint, Fd, Int64, String, Uint64, ValueRef,
-        debug_assert_not_connection,
+        Array, Bool, Data, Date, Double, Endpoint, Fd, InsertError, Int64, Key, String, ToValue,
+        Uint64, Uuid, ValueRef, convert::Slot,
     },
     object::{Object, non_null_or_abort},
     rc::{Retained, xpc_object},
@@ -38,8 +35,8 @@ xpc_object! {
     /// use xpc::message::Dictionary;
     ///
     /// let point = Dictionary::builder()
-    ///     .insert_string(c"label", c"origin")
-    ///     .insert_int64(c"x", 0)
+    ///     .insert(c"label", c"origin")
+    ///     .insert(c"x", 0)
     ///     .build();
     ///
     /// assert_eq!(point.len(), 2);
@@ -69,15 +66,15 @@ static RECEIVED_LOCKS: [UnfairLock; 64] = [const { UnfairLock(UnsafeCell::new(0)
 /// use xpc::message::{Dictionary, DictionaryBuilder};
 ///
 /// let request = Dictionary::builder()
-///     .insert_string(c"op", c"read")
-///     .insert_bool(c"interactive", true)
+///     .insert(c"op", c"read")
+///     .insert(c"interactive", true)
 ///     .build();
 ///
 /// let next = request
 ///     .iter()
 ///     .collect::<DictionaryBuilder>()
-///     .insert_string(c"op", c"next")
-///     .insert_uint64(c"offset", 4096)
+///     .insert(c"op", c"next")
+///     .insert(c"offset", 4096_u64)
 ///     .build();
 ///
 /// assert_eq!(next.get_string(c"op"), Some(c"next"));
@@ -95,6 +92,10 @@ pub struct DictionaryBuilder {
 /// Dropping it unsent answers the requester with
 /// [`ErrorKind::ConnectionInterrupted`](crate::error::ErrorKind::ConnectionInterrupted).
 ///
+/// A request has only one reply, and a failed [`try_insert`](Self::try_insert) drops it. To answer
+/// with an error instead, build the fallible fields in a [`DictionaryBuilder`] and extend the reply
+/// with them, as the second example does.
+///
 /// # Examples
 ///
 /// ```no_run
@@ -105,8 +106,43 @@ pub struct DictionaryBuilder {
 ///     incoming
 ///         .activate(|_connection, message| {
 ///             if let Some(reply) = message.ok().and_then(Dictionary::create_reply) {
-///                 reply.insert_string(c"status", c"ready").send();
+///                 reply.insert(c"status", c"ready").send();
 ///             }
+///         })
+///         .detach();
+/// });
+/// loop {
+///     std::thread::park();
+/// }
+/// ```
+///
+/// A reply that holds Rust strings, with an error when one holds a nul:
+///
+/// ```no_run
+/// use xpc::{
+///     connection::Listener,
+///     message::{Dictionary, DictionaryBuilder, InsertError},
+/// };
+///
+/// fn status(cwd: &str) -> Result<DictionaryBuilder, InsertError> {
+///     Dictionary::builder()
+///         .insert(c"status", c"ready")
+///         .try_insert(c"cwd", cwd)
+/// }
+///
+/// let _listener = Listener::listen(c"com.example.status", |incoming| {
+///     let Ok(incoming) = incoming else { return };
+///     incoming
+///         .activate(|_connection, message| {
+///             let Some(mut reply) = message.ok().and_then(Dictionary::create_reply) else {
+///                 return;
+///             };
+///             let cwd = std::env::current_dir().unwrap_or_default();
+///             match status(&cwd.to_string_lossy()) {
+///                 Ok(body) => reply.extend(body.build().iter()),
+///                 Err(_) => reply = reply.insert(c"error", c"the status holds a nul"),
+///             }
+///             reply.send();
 ///         })
 ///         .detach();
 /// });
@@ -306,8 +342,8 @@ impl Dictionary {
     /// use xpc::message::{Dictionary, ValueRef};
     ///
     /// let message = Dictionary::builder()
-    ///     .insert_int64(c"width", 800)
-    ///     .insert_int64(c"height", 600)
+    ///     .insert(c"width", 800)
+    ///     .insert(c"height", 600)
     ///     .build();
     ///
     /// let mut area = 1;
@@ -345,8 +381,8 @@ impl Dictionary {
     /// use xpc::message::{Dictionary, ValueRef};
     ///
     /// let sizes = Dictionary::builder()
-    ///     .insert_int64(c"small", 10)
-    ///     .insert_int64(c"large", 9000)
+    ///     .insert(c"small", 10)
+    ///     .insert(c"large", 9000)
     ///     .build();
     ///
     /// let large = sizes.try_for_each(|key, value| match value {
@@ -414,7 +450,7 @@ impl Dictionary {
     ///
     /// fn answer(request: &Dictionary) {
     ///     if let Some(reply) = request.create_reply() {
-    ///         reply.insert_string(c"status", c"done").send();
+    ///         reply.insert(c"status", c"done").send();
     ///     }
     /// }
     ///
@@ -573,101 +609,102 @@ impl<'a> IntoIterator for &'a Retained<Dictionary> {
 
 macro_rules! inserts {
     () => {
-        /// Inserts `value` for `key`, replacing any value already there.
+        /// Inserts `value` for `key`, replacing any value already there. A `None` value removes the
+        /// key.
         ///
-        /// This corresponds to [`xpc_dictionary_set_value`](libxpc_sys::xpc_dictionary_set_value).
+        /// [`ToValue`] lists the types `value` can be and the XPC type each becomes. A Rust string
+        /// can hold a nul, so a Rust string key or value needs
+        /// [`try_insert`](Self::try_insert) instead.
         ///
         /// # Panics
         ///
         /// Panics in debug builds if `value` is a connection.
-        #[doc(alias = "xpc_dictionary_set_value")]
+        #[doc(
+            alias = "xpc_dictionary_set_value",
+            alias = "xpc_dictionary_set_bool",
+            alias = "xpc_dictionary_set_int64",
+            alias = "xpc_dictionary_set_uint64",
+            alias = "xpc_dictionary_set_double",
+            alias = "xpc_dictionary_set_string",
+            alias = "xpc_dictionary_set_data"
+        )]
         #[inline]
-        pub fn insert(mut self, key: &CStr, value: impl AsValue) -> Self {
-            self.set(key, value.as_object());
+        pub fn insert<K, V>(mut self, key: &K, value: V) -> Self
+        where
+            K: Key<Error = Infallible> + ?Sized,
+            V: ToValue<Error = Infallible>,
+        {
+            let Ok(Ok(())) = key.with_key(|key| {
+                value.write(Slot::Entry {
+                    dict: &mut self.dict,
+                    key,
+                })
+            });
             self
         }
 
+        /// Inserts `value` for `key` like [`insert`](Self::insert), or fails if a Rust string key
+        /// or value holds a nul. A failure drops the builder, so a message with a bad field is
+        /// never sent half-built. A key is checked even when its value is `None`.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`InsertError::Key`] or [`InsertError::Value`] for the one that holds a nul.
+        ///
+        /// # Panics
+        ///
+        /// Panics in debug builds if `value` is a connection.
         #[inline]
-        fn set(&mut self, key: &CStr, value: &Object) {
-            debug_assert_not_connection(value);
-            // SAFETY: The dictionary is live and unshared, and it takes its own retain on `value`
-            unsafe { xpc_dictionary_set_value(self.dict.as_ptr(), key.as_ptr(), value.as_ptr()) };
+        pub fn try_insert<K, V>(mut self, key: &K, value: V) -> Result<Self, InsertError>
+        where
+            K: Key + ?Sized,
+            V: ToValue,
+        {
+            key.with_key(|key| {
+                value.write(Slot::Entry {
+                    dict: &mut self.dict,
+                    key,
+                })
+            })
+            .map_err(Into::into)?
+            .map_err(Into::into)?;
+            Ok(self)
         }
 
-        inserts! {
-            insert_bool(bool, "bool") = xpc_dictionary_set_bool, "xpc_dictionary_set_bool";
-            insert_int64(i64, "int64") = xpc_dictionary_set_int64, "xpc_dictionary_set_int64";
-            insert_uint64(u64, "uint64") = xpc_dictionary_set_uint64, "xpc_dictionary_set_uint64";
-            insert_double(f64, "double") = xpc_dictionary_set_double, "xpc_dictionary_set_double";
+        deprecated_inserts! {
+            insert_bool(bool);
+            insert_int64(i64);
+            insert_uint64(u64);
+            insert_double(f64);
+            insert_string(&CStr);
+            insert_data(&[u8]);
         }
 
         /// Inserts a date for `key`, `unix_nanos` nanoseconds after the Unix epoch, replacing any
         /// value already there.
-        ///
-        /// This corresponds to [`xpc_dictionary_set_date`](libxpc_sys::xpc_dictionary_set_date).
-        #[doc(alias = "xpc_dictionary_set_date")]
+        #[deprecated(note = "use `insert(key, Date::from_unix_nanos(unix_nanos))`")]
         #[inline]
         pub fn insert_date(self, key: &CStr, unix_nanos: i64) -> Self {
-            // SAFETY: The dictionary is live and unshared, and `key` is a C string
-            unsafe { xpc_dictionary_set_date(self.dict.as_ptr(), key.as_ptr(), unix_nanos) };
-            self
-        }
-
-        /// Inserts `value` as an XPC string for `key`, replacing any value already there. Runtime
-        /// text needs a [`CString`](std::ffi::CString) first, as the [module
-        /// docs](crate::message#strings-and-keys) show.
-        ///
-        /// This corresponds to
-        /// [`xpc_dictionary_set_string`](libxpc_sys::xpc_dictionary_set_string).
-        #[doc(alias = "xpc_dictionary_set_string")]
-        #[inline]
-        pub fn insert_string(self, key: &CStr, value: &CStr) -> Self {
-            // SAFETY: The dictionary is live and unshared, and libxpc copies both C strings
-            unsafe { xpc_dictionary_set_string(self.dict.as_ptr(), key.as_ptr(), value.as_ptr()) };
-            self
-        }
-
-        /// Inserts `value` as XPC data for `key`, replacing any value already there.
-        ///
-        /// This corresponds to [`xpc_dictionary_set_data`](libxpc_sys::xpc_dictionary_set_data).
-        #[doc(alias = "xpc_dictionary_set_data")]
-        #[inline]
-        pub fn insert_data(self, key: &CStr, value: &[u8]) -> Self {
-            // SAFETY: The dictionary is live and unshared, and libxpc copies `value.len()` bytes
-            unsafe {
-                xpc_dictionary_set_data(
-                    self.dict.as_ptr(),
-                    key.as_ptr(),
-                    value.as_ptr().cast(),
-                    value.len(),
-                );
-            }
-            self
+            self.insert(key, Date::from_unix_nanos(unix_nanos))
         }
 
         /// Inserts `value` as an XPC UUID for `key`, replacing any value already there.
-        ///
-        /// This corresponds to [`xpc_dictionary_set_uuid`](libxpc_sys::xpc_dictionary_set_uuid).
-        #[doc(alias = "xpc_dictionary_set_uuid")]
+        #[deprecated(note = "use `insert(key, Uuid::new(bytes))`")]
         #[inline]
         pub fn insert_uuid(self, key: &CStr, value: &[u8; 16]) -> Self {
-            // SAFETY: The dictionary is live and unshared, and libxpc copies the 16 bytes
-            unsafe { xpc_dictionary_set_uuid(self.dict.as_ptr(), key.as_ptr(), value.as_ptr()) };
-            self
+            self.insert(key, Uuid::new(*value))
         }
     };
-    ($($name:ident($value:ty, $xpc:literal) = $set:ident, $c:literal;)*) => {
+}
+
+macro_rules! deprecated_inserts {
+    ($($name:ident($value:ty);)*) => {
         $(
-            #[doc = concat!(
-                "Inserts `value` as an XPC ", $xpc, " for `key`, replacing any value already there.\n\n",
-                "This corresponds to [`", $c, "`](libxpc_sys::", $c, ")."
-            )]
-            #[doc(alias = $c)]
+            #[doc = concat!("Inserts a `", stringify!($value), "` for `key`, replacing any value already there.")]
+            #[deprecated(note = "use `insert`")]
             #[inline]
             pub fn $name(self, key: &CStr, value: $value) -> Self {
-                // SAFETY: The dictionary is live and unshared, and `key` is a C string
-                unsafe { $set(self.dict.as_ptr(), key.as_ptr(), value) };
-                self
+                self.insert(key, value)
             }
         )*
     };
@@ -691,16 +728,16 @@ impl DictionaryBuilder {
 
 macro_rules! extend {
     ($($builder:ty),*) => {$(
-        /// Inserts each key and value, replacing any value already there.
+        /// Inserts each key and value like [`insert`](DictionaryBuilder::insert).
         ///
         /// # Panics
         ///
         /// Panics in debug builds if a value is a connection.
-        impl<K: AsRef<CStr>, V: AsValue> Extend<(K, V)> for $builder {
+        impl<K: AsRef<CStr>, V: ToValue<Error = Infallible>> Extend<(K, V)> for $builder {
             #[inline]
             fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
                 for (key, value) in iter {
-                    self.set(key.as_ref(), value.as_object());
+                    let Ok(()) = value.write(Slot::Entry { dict: &mut self.dict, key: key.as_ref() });
                 }
             }
         }
@@ -727,7 +764,7 @@ extend!(DictionaryBuilder, ReplyBuilder);
 /// # Panics
 ///
 /// Panics in debug builds if a value is a connection.
-impl<K: AsRef<CStr>, V: AsValue> FromIterator<(K, V)> for DictionaryBuilder {
+impl<K: AsRef<CStr>, V: ToValue<Error = Infallible>> FromIterator<(K, V)> for DictionaryBuilder {
     #[inline]
     fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Self {
         let mut builder = Dictionary::builder();

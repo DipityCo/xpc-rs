@@ -1,16 +1,14 @@
-use std::{ffi::CStr, iter::FusedIterator, ops::Range, ptr};
+use std::{convert::Infallible, ffi::CStr, iter::FusedIterator, ops::Range, ptr};
 
 use libxpc_sys::{
-    XPC_ARRAY_APPEND, xpc_array_append_value, xpc_array_create, xpc_array_get_count,
-    xpc_array_get_string, xpc_array_get_uuid, xpc_array_get_value, xpc_array_set_bool,
-    xpc_array_set_data, xpc_array_set_date, xpc_array_set_double, xpc_array_set_int64,
-    xpc_array_set_string, xpc_array_set_uint64, xpc_array_set_uuid,
+    xpc_array_create, xpc_array_get_count, xpc_array_get_string, xpc_array_get_uuid,
+    xpc_array_get_value,
 };
 
 use crate::{
     message::{
-        AsValue, Bool, Data, Date, Dictionary, Double, Endpoint, Fd, Int64, String, Uint64,
-        ValueRef, debug_assert_not_connection,
+        Bool, Data, Date, Dictionary, Double, Endpoint, Fd, InsertError, Int64, String, ToValue,
+        Uint64, Uuid, ValueRef, convert::Slot,
     },
     object::Object,
     rc::{Retained, xpc_object},
@@ -25,8 +23,8 @@ xpc_object! {
     /// use xpc::message::Array;
     ///
     /// let names = Array::builder()
-    ///     .push_string(c"first")
-    ///     .push_string(c"second")
+    ///     .push(c"first")
+    ///     .push(c"second")
     ///     .build();
     ///
     /// assert_eq!(names.len(), 2);
@@ -238,7 +236,7 @@ impl Array {
     /// ```
     /// use xpc::message::{Array, ValueRef};
     ///
-    /// let sizes = Array::builder().push_int64(800).push_int64(600).build();
+    /// let sizes = Array::builder().push(800).push(600).build();
     /// let total: i64 = sizes
     ///     .iter()
     ///     .filter_map(|value| match value {
@@ -318,108 +316,94 @@ impl<'a> IntoIterator for &'a Retained<Array> {
     }
 }
 
-macro_rules! typed_pushes {
-    ($($name:ident($value:ty, $xpc:literal) = $set:ident, $c:literal;)*) => {
+macro_rules! deprecated_pushes {
+    ($($name:ident($value:ty);)*) => {
         $(
-            #[doc = concat!(
-                "Appends `value` as an XPC ", $xpc, ".\n\n",
-                "This corresponds to [`", $c, "`](libxpc_sys::", $c, ") with ",
-                "[`XPC_ARRAY_APPEND`](libxpc_sys::XPC_ARRAY_APPEND)."
-            )]
-            #[doc(alias = $c)]
+            #[doc = concat!("Appends a `", stringify!($value), "`.")]
+            #[deprecated(note = "use `push`")]
             #[inline]
             pub fn $name(self, value: $value) -> Self {
-                // SAFETY: The array is live and unshared
-                unsafe { $set(self.array.as_ptr(), XPC_ARRAY_APPEND, value) };
-                self
+                self.push(value)
             }
         )*
     };
 }
 
 impl ArrayBuilder {
-    /// Appends `value`.
+    /// Appends `value`. A `None` value appends [`Null`](super::Null), so later indices don't shift.
     ///
-    /// This corresponds to [`xpc_array_append_value`](libxpc_sys::xpc_array_append_value).
+    /// [`ToValue`] lists the types `value` can be and the XPC type each becomes. A Rust string can
+    /// hold a nul, so it needs [`try_push`](Self::try_push) instead.
     ///
     /// # Panics
     ///
     /// Panics in debug builds if `value` is a connection.
-    #[doc(alias = "xpc_array_append_value")]
+    #[doc(
+        alias = "xpc_array_append_value",
+        alias = "xpc_array_set_bool",
+        alias = "xpc_array_set_int64",
+        alias = "xpc_array_set_uint64",
+        alias = "xpc_array_set_double",
+        alias = "xpc_array_set_string",
+        alias = "xpc_array_set_data"
+    )]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "owned values such as `String` and `Vec<u8>` are written in place"
+    )]
     #[inline]
-    pub fn push(mut self, value: impl AsValue) -> Self {
-        self.append(value.as_object());
+    pub fn push<V: ToValue<Error = Infallible>>(mut self, value: V) -> Self {
+        let Ok(()) = value.write(Slot::Append {
+            array: &mut self.array,
+        });
         self
     }
 
+    /// Appends `value` like [`push`](Self::push), or fails if a Rust string holds a nul. A failure
+    /// drops the builder, so a message with a bad value is never sent half-built.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InsertError::Value`] if a Rust string holds a nul.
+    ///
+    /// # Panics
+    ///
+    /// Panics in debug builds if `value` is a connection.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "owned values such as `String` and `Vec<u8>` are written in place"
+    )]
     #[inline]
-    fn append(&mut self, value: &Object) {
-        debug_assert_not_connection(value);
-        // SAFETY: The array is live and unshared, and it takes its own retain on `value`
-        unsafe { xpc_array_append_value(self.array.as_ptr(), value.as_ptr()) };
+    pub fn try_push<V: ToValue>(mut self, value: V) -> Result<Self, InsertError> {
+        value
+            .write(Slot::Append {
+                array: &mut self.array,
+            })
+            .map_err(Into::into)?;
+        Ok(self)
     }
 
-    typed_pushes! {
-        push_bool(bool, "bool") = xpc_array_set_bool, "xpc_array_set_bool";
-        push_int64(i64, "int64") = xpc_array_set_int64, "xpc_array_set_int64";
-        push_uint64(u64, "uint64") = xpc_array_set_uint64, "xpc_array_set_uint64";
-        push_double(f64, "double") = xpc_array_set_double, "xpc_array_set_double";
+    deprecated_pushes! {
+        push_bool(bool);
+        push_int64(i64);
+        push_uint64(u64);
+        push_double(f64);
+        push_string(&CStr);
+        push_data(&[u8]);
     }
 
     /// Appends a date `unix_nanos` nanoseconds after the Unix epoch.
-    ///
-    /// This corresponds to [`xpc_array_set_date`](libxpc_sys::xpc_array_set_date) with
-    /// [`XPC_ARRAY_APPEND`](libxpc_sys::XPC_ARRAY_APPEND).
-    #[doc(alias = "xpc_array_set_date")]
+    #[deprecated(note = "use `push(Date::from_unix_nanos(unix_nanos))`")]
     #[inline]
     pub fn push_date(self, unix_nanos: i64) -> Self {
-        // SAFETY: The array is live and unshared
-        unsafe { xpc_array_set_date(self.array.as_ptr(), XPC_ARRAY_APPEND, unix_nanos) };
-        self
-    }
-
-    /// Appends `value` as an XPC string. Runtime text needs a [`CString`](std::ffi::CString)
-    /// first, as the [module docs](crate::message#strings-and-keys) show.
-    ///
-    /// This corresponds to [`xpc_array_set_string`](libxpc_sys::xpc_array_set_string) with
-    /// [`XPC_ARRAY_APPEND`](libxpc_sys::XPC_ARRAY_APPEND).
-    #[doc(alias = "xpc_array_set_string")]
-    #[inline]
-    pub fn push_string(self, value: &CStr) -> Self {
-        // SAFETY: The array is live and unshared, and libxpc copies the C string
-        unsafe { xpc_array_set_string(self.array.as_ptr(), XPC_ARRAY_APPEND, value.as_ptr()) };
-        self
-    }
-
-    /// Appends `value` as XPC data.
-    ///
-    /// This corresponds to [`xpc_array_set_data`](libxpc_sys::xpc_array_set_data) with
-    /// [`XPC_ARRAY_APPEND`](libxpc_sys::XPC_ARRAY_APPEND).
-    #[doc(alias = "xpc_array_set_data")]
-    #[inline]
-    pub fn push_data(self, value: &[u8]) -> Self {
-        // SAFETY: The array is live and unshared, and libxpc copies `value.len()` bytes
-        unsafe {
-            xpc_array_set_data(
-                self.array.as_ptr(),
-                XPC_ARRAY_APPEND,
-                value.as_ptr().cast(),
-                value.len(),
-            );
-        }
-        self
+        self.push(Date::from_unix_nanos(unix_nanos))
     }
 
     /// Appends `value` as an XPC UUID.
-    ///
-    /// This corresponds to [`xpc_array_set_uuid`](libxpc_sys::xpc_array_set_uuid) with
-    /// [`XPC_ARRAY_APPEND`](libxpc_sys::XPC_ARRAY_APPEND).
-    #[doc(alias = "xpc_array_set_uuid")]
+    #[deprecated(note = "use `push(Uuid::new(bytes))`")]
     #[inline]
     pub fn push_uuid(self, value: &[u8; 16]) -> Self {
-        // SAFETY: The array is live and unshared, and libxpc copies the 16 bytes
-        unsafe { xpc_array_set_uuid(self.array.as_ptr(), XPC_ARRAY_APPEND, value.as_ptr()) };
-        self
+        self.push(Uuid::new(*value))
     }
 
     /// Returns the finished array.
@@ -430,16 +414,18 @@ impl ArrayBuilder {
     }
 }
 
-/// Appends each value.
+/// Appends each value like [`push`](ArrayBuilder::push).
 ///
 /// # Panics
 ///
 /// Panics in debug builds if a value is a connection.
-impl<V: AsValue> Extend<V> for ArrayBuilder {
+impl<V: ToValue<Error = Infallible>> Extend<V> for ArrayBuilder {
     #[inline]
     fn extend<I: IntoIterator<Item = V>>(&mut self, iter: I) {
         for value in iter {
-            self.append(value.as_object());
+            let Ok(()) = value.write(Slot::Append {
+                array: &mut self.array,
+            });
         }
     }
 }
@@ -457,7 +443,7 @@ impl<V: AsValue> Extend<V> for ArrayBuilder {
 /// # Panics
 ///
 /// Panics in debug builds if a value is a connection.
-impl<V: AsValue> FromIterator<V> for ArrayBuilder {
+impl<V: ToValue<Error = Infallible>> FromIterator<V> for ArrayBuilder {
     #[inline]
     fn from_iter<I: IntoIterator<Item = V>>(iter: I) -> Self {
         let mut builder = Array::builder();

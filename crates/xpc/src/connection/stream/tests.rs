@@ -52,7 +52,7 @@ fn connect_clients(service: &Listener, count: usize) -> Vec<PeerConnection> {
 /// Floods the peer of `client` with `count` numbered messages.
 fn flood(client: &PeerConnection, count: i64) {
     for n in 0..count {
-        client.send_message(Dictionary::builder().insert_int64(c"n", n).build());
+        client.send_message(Dictionary::builder().insert(c"n", n).build());
     }
 }
 

@@ -111,11 +111,11 @@ fn objects_without_a_value_debug_as_their_description() {
     use std::borrow::Borrow;
 
     let data = Data::new(b"d");
-    let dict = Dictionary::builder().insert_int64(c"key", 1).build();
+    let dict = Dictionary::builder().insert(c"key", 1).build();
     let debug = format!("{dict:?}");
     assert!(debug.starts_with("<dictionary: 0x"), "{debug}");
     assert!(debug.contains(r#""key" => <int64: "#), "{debug}");
-    let debug = format!("{:?}", Array::builder().push_int64(1).build());
+    let debug = format!("{:?}", Array::builder().push(1).build());
     assert!(debug.starts_with("<array: 0x"), "{debug}");
     assert!(debug.contains("0: <int64: "), "{debug}");
     let borrowed: &Data = data.borrow();
@@ -164,7 +164,7 @@ fn builders_take_every_kind_of_value() {
 
 #[test]
 fn values_compare_by_content() {
-    let dict = |n| Dictionary::builder().insert_int64(c"n", n).build();
+    let dict = |n| Dictionary::builder().insert(c"n", n).build();
     assert_eq!(dict(1), dict(1));
     assert_ne!(dict(1), dict(2));
     assert_eq!(*dict(1), *dict(1));
