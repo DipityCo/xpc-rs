@@ -150,8 +150,8 @@ impl<'a> Requirement<'a> {
     ///
     /// // A program signed by team 8XCUU22SN2, or one that is part of macOS
     /// let either = Dictionary::builder()
-    ///     .insert_string(c"team-identifier", c"8XCUU22SN2")
-    ///     .insert_int64(c"validation-category", 1)
+    ///     .insert(c"team-identifier", c"8XCUU22SN2")
+    ///     .insert(c"validation-category", 1)
     ///     .build();
     /// let lwcr = Dictionary::builder().insert(c"$or", &either).build();
     ///

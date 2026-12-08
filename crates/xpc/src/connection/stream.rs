@@ -6,7 +6,7 @@
 //! use xpc::{connection::stream::PeerConnection, message::Dictionary};
 //!
 //! let connection = PeerConnection::connect(c"com.example.echo");
-//! let request = Dictionary::builder().insert_string(c"hello", c"hi").build();
+//! let request = Dictionary::builder().insert(c"hello", c"hi").build();
 //! let reply = connection.send_message_with_reply(request).await?;
 //! println!("{reply:?}");
 //! # Ok(()) }
@@ -126,7 +126,7 @@ pub struct PeerConnection {
 ///         println!("{message:?}");
 ///     }
 /// };
-/// let request = Dictionary::builder().insert_string(c"op", c"watch").build();
+/// let request = Dictionary::builder().insert(c"op", c"watch").build();
 /// let _ = sender.send_message_with_reply(request).await;
 /// reader.await;
 /// # }
@@ -162,7 +162,7 @@ pub struct Reply {
 /// use xpc::{connection::stream::PeerConnection, message::Dictionary};
 ///
 /// let connection = PeerConnection::connect(c"com.example.log");
-/// connection.send_message(Dictionary::builder().insert_string(c"event", c"exiting").build());
+/// connection.send_message(Dictionary::builder().insert(c"event", c"exiting").build());
 /// // `timeout` is the runtime's, such as `tokio::time::timeout`
 /// if timeout(Duration::from_secs(5), connection.send_barrier()).await.is_ok() {
 ///     // The message has left the process, so exiting now doesn't lose it

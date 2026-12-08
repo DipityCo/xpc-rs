@@ -4,7 +4,7 @@
 #![deny(clippy::all)]
 #![warn(clippy::pedantic)]
 
-use std::{env, error::Error, ffi::CString, process::ExitCode};
+use std::{env, error::Error, process::ExitCode};
 
 use counter::{BY, ERROR, NAME, OP, SERVICE, VALUE};
 use futures::StreamExt;
@@ -34,8 +34,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
         ["incr", name, by] => incr(&connection, name, by.parse()?).await,
         ["get", name] => {
             let request = Dictionary::builder()
-                .insert_string(OP, c"get")
-                .insert_string(NAME, &CString::new(*name)?)
+                .insert(OP, c"get")
+                .try_insert(NAME, *name)?
                 .build();
             println!("{name} = {}", value(&connection, request).await?);
             Ok(())
@@ -47,9 +47,9 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
 async fn incr(connection: &PeerConnection, name: &str, by: i64) -> Result<(), Box<dyn Error>> {
     let request = Dictionary::builder()
-        .insert_string(OP, c"incr")
-        .insert_string(NAME, &CString::new(name)?)
-        .insert_int64(BY, by)
+        .insert(OP, c"incr")
+        .try_insert(NAME, name)?
+        .insert(BY, by)
         .build();
     println!("{name} = {}", value(connection, request).await?);
     Ok(())
@@ -68,7 +68,7 @@ async fn value(
 }
 
 async fn watch(connection: &mut PeerConnection) -> Result<(), Box<dyn Error>> {
-    let request = Dictionary::builder().insert_string(OP, c"watch").build();
+    let request = Dictionary::builder().insert(OP, c"watch").build();
     loop {
         // After an interruption, the next message starts the service again
         connection.send_message_with_reply(&request).await?;

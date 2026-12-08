@@ -60,7 +60,7 @@
 //! let connection = PeerConnection::connect(c"com.example.echo", |_connection, message| {
 //!     println!("the service sent {message:?}");
 //! });
-//! let request = Dictionary::builder().insert_string(c"hello", c"hi").build();
+//! let request = Dictionary::builder().insert(c"hello", c"hi").build();
 //! let reply = connection.send_message_with_reply_sync(&request)?;
 //! println!("{reply:?}");
 //! # Ok(())

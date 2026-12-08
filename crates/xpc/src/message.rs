@@ -4,8 +4,8 @@
 //! use xpc::message::{Dictionary, ValueRef};
 //!
 //! let message = Dictionary::builder()
-//!     .insert_string(c"command", c"resize")
-//!     .insert_int64(c"width", 800)
+//!     .insert(c"command", c"resize")
+//!     .insert(c"width", 800)
 //!     .build();
 //!
 //! assert_eq!(message.get_string(c"command"), Some(c"resize"));
@@ -14,27 +14,35 @@
 //! assert!(matches!(message.get(c"width"), Some(ValueRef::Int64(w)) if w.value() == 800));
 //! ```
 //!
+//! # Building messages
+//!
+//! [`insert`](DictionaryBuilder::insert) and [`push`](ArrayBuilder::push) take Rust values, and
+//! each value's type picks its XPC type, as [`ToValue`] lists. An integer literal is an `i32`, so
+//! it stores an [`Int64`]. An unsigned value needs `5_u64` or a typed variable.
+//!
 //! # Strings and keys
 //!
-//! Keys and string values are C strings, because libxpc takes nothing else. Fixed text is a
-//! `c"…"` literal. Runtime text goes through [`CString::new`](std::ffi::CString::new), which fails
-//! if the text holds a nul. libxpc copies every string it's given, so the `CString` can drop as
-//! soon as the call returns.
+//! libxpc takes keys and strings only as C strings. A `c"…"` literal or another
+//! [`CStr`](std::ffi::CStr) can't fail. A Rust string can hold a nul, so a Rust string key or value
+//! goes through [`try_insert`](DictionaryBuilder::try_insert) or
+//! [`try_push`](ArrayBuilder::try_push), which fail with an [`InsertError`] rather than truncate.
+//! libxpc copies every string it's given, so the text can drop as soon as the call returns.
 //!
 //! ```
-//! use std::ffi::CString;
+//! use xpc::message::{Dictionary, InsertError};
 //!
-//! use xpc::message::Dictionary;
-//!
-//! # fn main() -> Result<(), std::ffi::NulError> {
+//! # fn main() -> Result<(), InsertError> {
 //! let worker = 7;
+//! let tool: Option<&str> = None;
 //! let message = Dictionary::builder()
-//!     .insert_string(c"name", &CString::new(format!("worker-{worker}"))?)
-//!     .insert_bool(&CString::new(format!("worker-{worker}-ready"))?, true)
+//!     .try_insert(c"name", format!("worker-{worker}"))?
+//!     .try_insert(&format!("worker-{worker}-ready"), true)?
+//!     .try_insert(c"tool", tool)?
 //!     .build();
 //!
 //! assert_eq!(message.get_string(c"name"), Some(c"worker-7"));
 //! assert_eq!(message.get_bool(c"worker-7-ready"), Some(true));
+//! assert!(!message.contains_key(c"tool"));
 //! # Ok(())
 //! # }
 //! ```
@@ -54,8 +62,8 @@
 //!
 //! use xpc::message::{Dictionary, String};
 //!
-//! let a = Dictionary::builder().insert_int64(c"id", 7).build();
-//! let b = Dictionary::builder().insert_int64(c"id", 7).build();
+//! let a = Dictionary::builder().insert(c"id", 7).build();
+//! let b = Dictionary::builder().insert(c"id", 7).build();
 //! assert_eq!(a, b);
 //!
 //! let names: HashSet<_> = [String::new(c"a"), String::new(c"b"), String::new(c"a")].into();
@@ -63,6 +71,7 @@
 //! ```
 
 mod array;
+mod convert;
 mod data;
 mod date;
 mod dictionary;
@@ -76,6 +85,7 @@ mod string;
 mod uuid;
 
 pub use array::{Array, ArrayBuilder, ArrayIter};
+pub use convert::{InsertError, Key, NulInKey, NulInValue, ToValue};
 pub use data::Data;
 pub use date::Date;
 pub(crate) use dictionary::lock_received;

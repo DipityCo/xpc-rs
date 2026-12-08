@@ -1,5 +1,5 @@
 use super::{Array, ArrayBuilder};
-use crate::message::{Data, Dictionary, Int64, String, ValueRef};
+use crate::message::{Data, Date, Dictionary, Int64, String, Uuid, ValueRef};
 
 #[test]
 fn push_and_get() {
@@ -22,14 +22,14 @@ fn push_and_get() {
 #[test]
 fn typed_pushes_and_getters() {
     let array = Array::builder()
-        .push_bool(true)
-        .push_int64(-3)
-        .push_uint64(u64::MAX)
-        .push_double(2.5)
-        .push_date(-5)
-        .push_string(c"s")
-        .push_data(b"d")
-        .push_uuid(&[9; 16])
+        .push(true)
+        .push(-3)
+        .push(u64::MAX)
+        .push(2.5)
+        .push(Date::from_unix_nanos(-5))
+        .push(c"s")
+        .push(b"d")
+        .push(Uuid::new([9; 16]))
         .build();
 
     assert_eq!(array.len(), 8);
@@ -56,11 +56,11 @@ fn typed_pushes_and_getters() {
 #[test]
 fn stored_defaults_in_arrays_differ_from_missing_values() {
     let array = Array::builder()
-        .push_bool(false)
-        .push_int64(0)
-        .push_date(0)
-        .push_data(b"")
-        .push_double(f64::NAN)
+        .push(false)
+        .push(0)
+        .push(Date::from_unix_nanos(0))
+        .push(b"")
+        .push(f64::NAN)
         .build();
     assert_eq!(array.get_bool(0), Some(false));
     assert_eq!(array.get_int64(1), Some(0));
@@ -78,8 +78,8 @@ fn nested_values_and_file_descriptors_in_arrays() {
     let file = File::open("/dev/null").unwrap();
     let endpoint = endpoint();
     let array = Array::builder()
-        .push(Dictionary::builder().insert_int64(c"n", 1).build())
-        .push(Array::builder().push_int64(2).build())
+        .push(Dictionary::builder().insert(c"n", 1).build())
+        .push(Array::builder().push(2).build())
         .push(Fd::new(file.as_fd()).unwrap())
         .push(&endpoint)
         .build();
@@ -109,11 +109,7 @@ fn connections_are_not_values() {
 
 #[test]
 fn iteration_runs_both_ways() {
-    let array = Array::builder()
-        .push_int64(1)
-        .push_int64(2)
-        .push_int64(3)
-        .build();
+    let array = Array::builder().push(1).push(2).push(3).build();
     let ints = |values: Vec<ValueRef<'_>>| -> Vec<i64> {
         values
             .into_iter()
@@ -160,4 +156,30 @@ fn builders_collect_and_extend() {
 fn extend_rejects_connections() {
     let conn = crate::low_level::anonymous_listener().activate(|_, _| {});
     let _ = [conn.as_object()].into_iter().collect::<ArrayBuilder>();
+}
+
+#[test]
+#[expect(deprecated, reason = "the typed pushes stay until they're removed")]
+fn deprecated_pushes_match_push() {
+    let typed = Array::builder()
+        .push_bool(true)
+        .push_int64(-3)
+        .push_uint64(3)
+        .push_double(2.5)
+        .push_date(-5)
+        .push_string(c"s")
+        .push_data(b"d")
+        .push_uuid(&[9; 16])
+        .build();
+    let generic = Array::builder()
+        .push(true)
+        .push(-3)
+        .push(3_u64)
+        .push(2.5)
+        .push(Date::from_unix_nanos(-5))
+        .push(c"s")
+        .push(b"d")
+        .push(Uuid::new([9; 16]))
+        .build();
+    assert_eq!(typed, generic);
 }

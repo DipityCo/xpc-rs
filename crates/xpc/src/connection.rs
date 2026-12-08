@@ -75,7 +75,7 @@ impl PeerConnection {
     ///     Err(error) => eprintln!("connection error: {error}"),
     /// });
     ///
-    /// let request = Dictionary::builder().insert_string(c"hello", c"hi").build();
+    /// let request = Dictionary::builder().insert(c"hello", c"hi").build();
     /// connection.send_message_with_reply(&request, |reply| match reply {
     ///     Ok(reply) => println!("echoed {:?}", reply.get(c"echo")),
     ///     Err(error) => eprintln!("no reply: {error}"),
@@ -291,7 +291,7 @@ impl PeerConnection {
     /// use xpc::{connection::PeerConnection, message::Dictionary};
     ///
     /// let connection = PeerConnection::connect(c"com.example.log", |_, _| {});
-    /// connection.send_message(Dictionary::builder().insert_string(c"event", c"exiting").build());
+    /// connection.send_message(Dictionary::builder().insert(c"event", c"exiting").build());
     ///
     /// let (sent, gone) = mpsc::channel();
     /// connection.send_barrier(move || _ = sent.send(()));
@@ -761,7 +761,7 @@ impl Listener {
     /// let client = PeerConnection::connect_endpoint(&listener.endpoint(), move |_, message| {
     ///     let _ = tx.send(message.map(|echo| echo.get_int64(c"n")));
     /// });
-    /// client.send_message(xpc::message::Dictionary::builder().insert_int64(c"n", 7).build());
+    /// client.send_message(xpc::message::Dictionary::builder().insert(c"n", 7).build());
     /// assert_eq!(rx.recv().unwrap()?, Some(7));
     /// # Ok::<(), xpc::error::Error>(())
     /// ```

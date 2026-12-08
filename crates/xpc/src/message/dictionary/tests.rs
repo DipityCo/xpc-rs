@@ -6,7 +6,7 @@ use std::{
 
 use super::{Dictionary, DictionaryBuilder};
 use crate::{
-    message::{Data, Int64, String, ValueRef, tests::endpoint},
+    message::{Data, Date, InsertError, Int64, String, Uuid, ValueRef, tests::endpoint},
     object::non_null_or_abort,
     rc::Retained,
     tests::{SIGABRT, in_child, signal_from_child},
@@ -37,15 +37,15 @@ fn lookups() {
 #[test]
 fn typed_inserts_and_getters() {
     let dict = Dictionary::builder()
-        .insert_bool(c"bool", true)
-        .insert_int64(c"int64", -3)
-        .insert_uint64(c"uint64", u64::MAX)
-        .insert_double(c"double", 2.5)
-        .insert_date(c"date", -5)
-        .insert_string(c"string", c"s")
-        .insert_data(c"data", b"d")
-        .insert_data(c"empty", b"")
-        .insert_uuid(c"uuid", &[9; 16])
+        .insert(c"bool", true)
+        .insert(c"int64", -3)
+        .insert(c"uint64", u64::MAX)
+        .insert(c"double", 2.5)
+        .insert(c"date", Date::from_unix_nanos(-5))
+        .insert(c"string", c"s")
+        .insert(c"data", b"d")
+        .insert(c"empty", b"")
+        .insert(c"uuid", Uuid::new([9; 16]))
         .build();
 
     assert_eq!(dict.get_bool(c"bool"), Some(true));
@@ -62,6 +62,7 @@ fn typed_inserts_and_getters() {
     assert_eq!(dict.get_int64(c"string"), None);
     assert_eq!(dict.get_uint64(c"missing"), None);
     assert_eq!(dict.get_double(c"int64"), None);
+    assert_eq!(dict.get_double(c"missing"), None);
     assert_eq!(dict.get_date(c"missing"), None);
     assert_eq!(dict.get_string(c"data"), None);
     assert_eq!(dict.get_data(c"missing"), None);
@@ -71,10 +72,10 @@ fn typed_inserts_and_getters() {
 #[test]
 fn stored_defaults_differ_from_missing_values() {
     let dict = Dictionary::builder()
-        .insert_bool(c"bool", false)
-        .insert_int64(c"int64", 0)
-        .insert_date(c"date", 0)
-        .insert_double(c"nan", f64::NAN)
+        .insert(c"bool", false)
+        .insert(c"int64", 0)
+        .insert(c"date", Date::from_unix_nanos(0))
+        .insert(c"nan", f64::NAN)
         .build();
     assert_eq!(dict.get_bool(c"bool"), Some(false));
     assert!(dict.get_double(c"nan").is_some_and(f64::is_nan));
@@ -90,8 +91,8 @@ fn nested_values_and_file_descriptors() {
 
     let file = File::open("/dev/null").unwrap();
     let endpoint = endpoint();
-    let inner = Dictionary::builder().insert_int64(c"n", 1).build();
-    let list = Array::builder().push_int64(2).build();
+    let inner = Dictionary::builder().insert(c"n", 1).build();
+    let list = Array::builder().push(2).build();
     let dict = Dictionary::builder()
         .insert(c"inner", &inner)
         .insert(c"list", &list)
@@ -132,7 +133,7 @@ fn the_default_builder_is_empty() {
 
 #[test]
 fn copies_are_independent() {
-    let dict = Dictionary::builder().insert_int64(c"n", 1).build();
+    let dict = Dictionary::builder().insert(c"n", 1).build();
     let copy = dict.copy();
     assert_ne!(copy.as_ptr(), dict.as_ptr());
     assert_eq!(copy.get_int64(c"n"), Some(1));
@@ -158,8 +159,8 @@ fn unreceived_messages_take_no_lock() {
 #[test]
 fn iteration_visits_every_entry() {
     let dict = Dictionary::builder()
-        .insert_int64(c"a", 1)
-        .insert_string(c"b", c"x")
+        .insert(c"a", 1)
+        .insert(c"b", c"x")
         .build();
     let iter = dict.iter();
     assert_eq!(iter.len(), 2);
@@ -222,7 +223,7 @@ fn a_panic_in_try_for_each_stops_the_walk_and_unwinds() {
 #[test]
 fn builders_collect_and_extend() {
     let dict = Dictionary::builder()
-        .insert_int64(c"a", 1)
+        .insert(c"a", 1)
         .insert(c"b", endpoint())
         .build();
     let copy = dict.iter().collect::<DictionaryBuilder>().build();
@@ -245,4 +246,64 @@ fn extend_rejects_connections() {
     let _ = [(c"c", conn.as_object())]
         .into_iter()
         .collect::<DictionaryBuilder>();
+}
+
+#[test]
+fn replies_take_rust_values() {
+    let mut reply = super::ReplyBuilder {
+        dict: Dictionary::builder().build(),
+    }
+    .insert(c"n", 1_u64)
+    .try_insert("text", "value")
+    .unwrap();
+    reply.extend([(c"m", 2)]);
+    assert_eq!(reply.dict.get_uint64(c"n"), Some(1));
+    assert_eq!(reply.dict.get_string(c"text"), Some(c"value"));
+    assert_eq!(reply.dict.get_int64(c"m"), Some(2));
+
+    let reply = || super::ReplyBuilder {
+        dict: Dictionary::builder().build(),
+    };
+    assert!(matches!(
+        reply().try_insert("\0", 1),
+        Err(InsertError::Key(_))
+    ));
+    assert!(matches!(
+        reply().try_insert(c"k", "\0"),
+        Err(InsertError::Value(_))
+    ));
+}
+
+macro_rules! deprecated_inserts_match_insert {
+    ($builder:expr) => {{
+        #[expect(deprecated, reason = "the typed inserts stay until they're removed")]
+        let typed = $builder
+            .insert_bool(c"bool", true)
+            .insert_int64(c"int64", -3)
+            .insert_uint64(c"uint64", 3)
+            .insert_double(c"double", 2.5)
+            .insert_date(c"date", -5)
+            .insert_string(c"string", c"s")
+            .insert_data(c"data", b"d")
+            .insert_uuid(c"uuid", &[9; 16]);
+        let generic = Dictionary::builder()
+            .insert(c"bool", true)
+            .insert(c"int64", -3)
+            .insert(c"uint64", 3_u64)
+            .insert(c"double", 2.5)
+            .insert(c"date", Date::from_unix_nanos(-5))
+            .insert(c"string", c"s")
+            .insert(c"data", b"d")
+            .insert(c"uuid", Uuid::new([9; 16]))
+            .build();
+        assert_eq!(typed.dict, generic);
+    }};
+}
+
+#[test]
+fn deprecated_inserts_match_insert() {
+    deprecated_inserts_match_insert!(Dictionary::builder());
+    deprecated_inserts_match_insert!(super::ReplyBuilder {
+        dict: Dictionary::builder().build(),
+    });
 }
