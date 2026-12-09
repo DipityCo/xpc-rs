@@ -3,11 +3,11 @@
 
 use std::ffi::{CStr, CString};
 
-use crate::{
-    low_level::PeerRequirement,
-    message::{AsValue, Bool, Dictionary, Int64, String},
-    rc::{Retained, XpcObject},
-};
+#[cfg(feature = "macos-14-4")]
+use super::EntitlementValue;
+use crate::low_level::PeerRequirement;
+#[cfg(feature = "macos-14-4")]
+use crate::message::Dictionary;
 
 /// A requirement that a connection's peer must meet, for a builder's `peer_requirement`, such as
 /// [`PeerConnectionBuilder::peer_requirement`](super::PeerConnectionBuilder::peer_requirement).
@@ -20,6 +20,9 @@ use crate::{
 /// A `&CStr` or `&CString` converts into a code-signing requirement, so a builder takes one
 /// directly.
 ///
+/// libxpc checks code-signing requirements since macOS 12.0, so they need the `macos-12` feature.
+/// The other kinds came with macOS 14.4 and need `macos-14-4`.
+///
 /// Every kind except a code-signing requirement needs this process to have a code signature, even
 /// an ad hoc one. In an unsigned process libxpc rejects them, and the builder returns an
 /// [`InvalidInput`](std::io::ErrorKind::InvalidInput) error. The linker signs Apple silicon
@@ -28,7 +31,8 @@ use crate::{
 ///
 /// # Examples
 ///
-/// ```
+#[cfg_attr(feature = "macos-14-4", doc = "```")]
+#[cfg_attr(not(feature = "macos-14-4"), doc = "```ignore")]
 /// use xpc::connection::{Listener, Requirement};
 ///
 /// // Clients signed by this process's team, whatever their signing identifier
@@ -71,7 +75,10 @@ impl<'a> Requirement<'a> {
     {
         Self(PeerRequirement::CodeSigning(requirement.as_ref()))
     }
+}
 
+#[cfg(feature = "macos-14-4")]
+impl<'a> Requirement<'a> {
     /// Requires the peer to be signed with this process's team identifier, and with
     /// `signing_identifier` when there is one.
     ///
@@ -114,8 +121,9 @@ impl<'a> Requirement<'a> {
         Self(PeerRequirement::Entitlement(entitlement.as_ref()))
     }
 
-    /// Requires the peer's `entitlement` entitlement to equal `value`, a [`Bool`], a
-    /// [`String`](crate::message::String) or an [`Int64`].
+    /// Requires the peer's `entitlement` entitlement to equal `value`, a
+    /// [`Bool`](crate::message::Bool), a [`String`](crate::message::String) or an
+    /// [`Int64`](crate::message::Int64).
     ///
     /// ```
     /// use xpc::{connection::Requirement, message::Bool};
@@ -186,27 +194,3 @@ impl<'a> From<&'a CString> for Requirement<'a> {
         Self::code_signing(requirement)
     }
 }
-
-/// A value that [`Requirement::entitlement_value`] compares an entitlement with. libxpc accepts a
-/// [`Bool`], a [`String`](crate::message::String) or an [`Int64`], and so does this trait.
-///
-/// It's sealed, so only those types and their [`Retained`] forms implement it.
-pub trait EntitlementValue: AsValue + sealed::Sealed {}
-
-mod sealed {
-    pub trait Sealed {}
-}
-
-macro_rules! entitlement_values {
-    ($($ty:ty),*) => {
-        $(
-            impl sealed::Sealed for $ty {}
-            impl EntitlementValue for $ty {}
-        )*
-    };
-}
-
-entitlement_values!(Bool, String, Int64);
-
-impl<T: EntitlementValue + XpcObject> sealed::Sealed for Retained<T> {}
-impl<T: EntitlementValue + XpcObject> EntitlementValue for Retained<T> {}

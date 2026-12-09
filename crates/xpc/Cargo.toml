@@ -26,6 +26,11 @@ default = ["stream"]
 stream = ["dep:futures-channel", "dep:futures-core"]
 # Conversions between serde types and XPC dictionaries in `message::serde`
 serde = ["dep:serde_core", "dep:serde"]
+# Each `macos-*` feature sets the oldest macOS the build targets. It enables the libxpc APIs that its
+# release introduced and the features of every earlier release, and a binary built with it can fail
+# to load on an older macOS.
+macos-12 = []
+macos-14-4 = ["macos-12"]
 
 [dependencies]
 futures-channel = { version = "0.3", optional = true }

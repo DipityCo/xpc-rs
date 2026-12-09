@@ -73,14 +73,27 @@ const _: () = {
     generic::<Object>();
 };
 
-/// The oldest macOS the crate supports, as the crate docs state.
-const OLDEST_MACOS: (u32, u32) = (15, 0);
+/// The oldest macOS the crate supports. Without a `macos-*` feature, the crate imports nothing
+/// that the SDK headers date later.
+const FLOOR: (u32, u32) = (11, 0);
 
-/// Fails if this binary imports a libxpc function or static newer than [`OLDEST_MACOS`], which
-/// would build here and fail to load on an older macOS. The coverage gate makes the tests reach
-/// every library path, so this binary imports every symbol the library can.
+/// The newest release whose symbols this binary may import, which is the release of the newest
+/// enabled `macos-*` feature.
+const LOAD_FLOOR: (u32, u32) = if cfg!(feature = "macos-14-4") {
+    (14, 4)
+} else if cfg!(feature = "macos-12") {
+    (12, 0)
+} else {
+    FLOOR
+};
+
+/// Fails if this binary imports a libxpc function or static newer than [`LOAD_FLOOR`], which
+/// would build here and fail to load on an older macOS. An import that the SDK headers don't date
+/// fails under every feature, because no release is known to have it. The check covers only the
+/// symbols this test binary imports, which come from the paths the tests reach. CI's coverage runs
+/// hold the tests to every line in every combination of features.
 #[test]
-fn imported_libxpc_symbols_exist_on_the_oldest_supported_macos() {
+fn imported_libxpc_symbols_exist_on_the_oldest_macos_the_features_allow() {
     let introduced = introduced_versions(include_str!("../../libxpc-sys/src/bindings.rs"));
     let nm = Command::new("nm")
         .args(["-u", "-j"])
@@ -101,10 +114,10 @@ fn imported_libxpc_symbols_exist_on_the_oldest_supported_macos() {
 
     let mut too_new: Vec<_> = imported
         .into_iter()
-        .filter(|(_, version)| version.is_none_or(|version| version > OLDEST_MACOS))
+        .filter(|(_, version)| version.is_none_or(|version| version > LOAD_FLOOR))
         .collect();
     too_new.sort_unstable();
-    let (major, minor) = OLDEST_MACOS;
+    let (major, minor) = LOAD_FLOOR;
     assert!(
         too_new.is_empty(),
         "newer than macOS {major}.{minor}: {too_new:?}"
@@ -133,8 +146,9 @@ fn introduced_versions(bindings: &str) -> HashMap<&str, Option<(u32, u32)>> {
     versions
 }
 
-/// Reads the release from an item's docs. The generator leaves out availability at or below
-/// macOS 10.12, the oldest release Rust supports.
+/// Reads the release from an item's docs, or `None` for an item the docs say has no availability.
+/// The generator leaves out availability at or below macOS 10.12, the oldest release Rust
+/// supports, so an item without a note counts as 10.12.
 fn introduced(docs: &[&str]) -> Option<(u32, u32)> {
     if docs
         .iter()

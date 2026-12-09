@@ -23,7 +23,8 @@
 //!   message carries: [`Listener::anonymous`](connection::Listener::anonymous)
 //! - Messages of typed XPC values: [`message`]
 //! - Peer validation by code signature, team, entitlement and credentials, through a
-//!   [`Requirement`](connection::Requirement) on the builders in both forms
+//!   [`Requirement`](connection::Requirement) on the builders in both forms, behind the `macos-12`
+//!   and `macos-14-4` features
 //! - Transactions that keep a service from counting as idle while it works: [`service`]
 //!
 //! ## Callbacks or streams
@@ -94,22 +95,34 @@
 //!
 //! - `stream`, on by default, enables [`connection::stream`].
 //! - `serde` enables [`message::serde`], which converts serde types to and from dictionaries.
+//! - The `macos-*` features enable the wrappers for libxpc APIs that their macOS release
+//!   introduced, as [Supported macOS versions](#supported-macos-versions) describes.
 //!
 //! ## Supported macOS versions
 //!
-//! The crate supports the oldest macOS release that GitHub's hosted runners offer, and every later
-//! release. That is macOS 15 today. CI runs the tests on the oldest and the newest runner, and the
-//! supported floor rises when GitHub retires its oldest macOS runner.
+//! The crate supports macOS 11.0 and later, the oldest release Rust supports on Apple Silicon. A
+//! libxpc API that a later release introduced sits behind a feature named for that release, such
+//! as `macos-12` or `macos-14-4`. Each feature enables the ones before it, and the docs mark each
+//! gated item with the feature it needs.
 //!
-//! The crate doesn't check the macOS version, so it builds and runs on older releases that have
-//! every libxpc function it calls. Those releases aren't tested regularly.
+//! A feature sets the oldest macOS the build targets, and the crate may use that release's libxpc
+//! APIs anywhere, in ungated items too. Under `macos-12`, for example,
+//! [`Error::kind`](error::Error::kind) recognises
+//! [`ErrorKind::PeerCodeSigningRequirement`](error::ErrorKind::PeerCodeSigningRequirement).
+//! libxpc's symbols are linked strongly, so a binary built with a feature can fail to load on an
+//! older macOS. The features don't change the deployment target that rustc links with. Cargo
+//! unifies features across the build, so a dependency that enables one raises the floor of the
+//! whole binary, and a library should forward these features rather than enable them.
+//!
+//! A test lists the libxpc symbols its own binary imports and fails if the SDK headers date one
+//! later than the newest enabled feature's release, or later than macOS 11.0 when no feature is on.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(
-    not(all(feature = "stream", feature = "serde")),
+    not(all(feature = "stream", feature = "serde", feature = "macos-14-4")),
     allow(
         rustdoc::broken_intra_doc_links,
-        reason = "the docs link to `connection::stream` and `message::serde`, which need their features"
+        reason = "the docs link to items that need the `stream`, `serde` and `macos-*` features"
     )
 )]
 

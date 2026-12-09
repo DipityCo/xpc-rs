@@ -4,7 +4,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures::{FutureExt, StreamExt, executor::block_on};
+#[cfg(feature = "macos-12")]
+use futures::FutureExt;
+use futures::{StreamExt, executor::block_on};
 
 use super::{Flow, Listener, PeerConnection, RESUME_AT, SUSPEND_AT};
 use crate::{
@@ -71,17 +73,21 @@ fn missing_mach_services_report_invalid() {
     assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
     assert!(block_on(service.next()).is_none());
     assert_eq!(service.name(), Some(MISSING));
+    #[cfg(feature = "macos-12")]
     assert!(service.invalidation_reason().is_some());
 
     let anonymous = Listener::anonymous();
     assert_eq!(anonymous.name(), None);
+    #[cfg(feature = "macos-12")]
     assert_eq!(anonymous.invalidation_reason(), None);
 }
 
 #[test]
 fn builders_reach_missing_mach_services() {
     for privileged in [false, true] {
-        let builder = PeerConnection::builder(MISSING).peer_requirement(c"anchor apple");
+        let builder = PeerConnection::builder(MISSING);
+        #[cfg(feature = "macos-12")]
+        let builder = builder.peer_requirement(c"anchor apple");
         let builder = if privileged {
             builder.privileged()
         } else {
@@ -101,14 +107,15 @@ fn builders_reach_missing_mach_services() {
     let error = block_on(service.next()).unwrap().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
 
-    let mut service = Listener::builder(MISSING)
-        .peer_requirement(c"anchor apple")
-        .listen()
-        .unwrap();
+    let builder = Listener::builder(MISSING);
+    #[cfg(feature = "macos-12")]
+    let builder = builder.peer_requirement(c"anchor apple");
+    let mut service = builder.listen().unwrap();
     let error = block_on(service.next()).unwrap().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
 }
 
+#[cfg(feature = "macos-12")]
 #[test]
 fn builders_reject_an_invalid_requirement() {
     let error = PeerConnection::builder(MISSING)
@@ -137,6 +144,7 @@ fn builders_reject_an_invalid_requirement() {
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 }
 
+#[cfg(feature = "macos-12")]
 #[test]
 fn a_stream_listener_never_yields_a_client_that_fails_the_requirement() {
     let mut service = Listener::anonymous_builder()
@@ -174,6 +182,7 @@ fn stream_peers_report_the_process_on_the_other_side() {
     );
 }
 
+#[cfg(feature = "macos-12")]
 #[test]
 fn a_stream_service_that_fails_the_requirement_is_refused() {
     let mut service = Listener::start(anonymous_listener());
@@ -242,6 +251,7 @@ fn named_connections_report_their_service() {
     assert_eq!(client.name(), Some(MISSING));
     client.send_message(Dictionary::builder().build());
     block_on(client.next()).unwrap().unwrap_err();
+    #[cfg(feature = "macos-12")]
     assert!(client.invalidation_reason().is_some());
     block_on(client.send_barrier());
 }
@@ -259,11 +269,13 @@ fn barriers_resolve_after_earlier_messages() {
     block_on(peer.next()).unwrap().unwrap();
     assert_eq!(client.name(), None);
     assert_eq!(peer.name(), None);
+    #[cfg(feature = "macos-12")]
     assert_eq!(peer.invalidation_reason(), None);
 
     drop(client);
     let error = block_on(peer.next()).unwrap().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
+    #[cfg(feature = "macos-12")]
     assert!(peer.invalidation_reason().is_some());
     block_on(sender.send_barrier());
 }
