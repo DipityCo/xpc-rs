@@ -13,14 +13,14 @@ use std::{
 use libxpc_sys::{
     xpc_connection_send_message, xpc_copy, xpc_dictionary_apply, xpc_dictionary_create,
     xpc_dictionary_create_reply, xpc_dictionary_get_count, xpc_dictionary_get_remote_connection,
-    xpc_dictionary_get_string, xpc_dictionary_get_uuid, xpc_dictionary_get_value,
+    xpc_dictionary_get_value,
 };
 
 use crate::{
     block::with_stack_applier_block,
     message::{
-        Array, Bool, Data, Date, Double, Endpoint, Fd, InsertError, Int64, Key, String, ToValue,
-        Uint64, Uuid, ValueRef, convert::Slot,
+        Array, Date, Endpoint, Fd, FromValue, GetError, InsertError, Key, ToValue, Uuid, ValueRef,
+        convert::{self, Slot},
     },
     object::{Object, non_null_or_abort},
     rc::{Retained, xpc_object},
@@ -40,7 +40,7 @@ xpc_object! {
     ///     .build();
     ///
     /// assert_eq!(point.len(), 2);
-    /// assert_eq!(point.get_string(c"label"), Some(c"origin"));
+    /// assert_eq!(point.get_as(c"label"), Some(c"origin"));
     /// assert!(point.contains_key(c"x"));
     /// assert!(point.get(c"y").is_none());
     /// ```
@@ -77,9 +77,9 @@ static RECEIVED_LOCKS: [UnfairLock; 64] = [const { UnfairLock(UnsafeCell::new(0)
 ///     .insert(c"offset", 4096_u64)
 ///     .build();
 ///
-/// assert_eq!(next.get_string(c"op"), Some(c"next"));
-/// assert_eq!(next.get_bool(c"interactive"), Some(true));
-/// assert_eq!(request.get_string(c"op"), Some(c"read"));
+/// assert_eq!(next.get_as(c"op"), Some(c"next"));
+/// assert_eq!(next.get_as(c"interactive"), Some(true));
+/// assert_eq!(request.get_as(c"op"), Some(c"read"));
 /// ```
 #[derive(Debug)]
 #[must_use = "a builder does nothing until it is built"]
@@ -156,18 +156,17 @@ pub struct ReplyBuilder {
     dict: Retained<Dictionary>,
 }
 
-macro_rules! typed_getters {
-    ($($name:ident -> $value:ty = $ty:ident::$read:ident, $c:literal;)*) => {
+macro_rules! deprecated_getters {
+    ($($name:ident -> $value:ty;)*) => {
         $(
             #[doc = concat!(
-                "Returns the `", stringify!($value), "` for `key`, or `None` if the key is missing or holds another type.\n\n",
-                "[`", $c, "`](libxpc_sys::", $c, ") returns a default value in both cases."
+                "Returns the `", stringify!($value), "` for `key`, or `None` if the key is missing or holds another type."
             )]
-            #[doc(alias = $c)]
+            #[deprecated(note = "use `get_as`")]
             #[must_use]
             #[inline]
             pub fn $name(&self, key: &CStr) -> Option<$value> {
-                self.get_object(key)?.downcast_ref::<$ty>().map($ty::$read)
+                self.get_as(key)
             }
         )*
     };
@@ -221,97 +220,126 @@ impl Dictionary {
         self.get_object(key).is_some()
     }
 
-    typed_getters! {
-        get_bool -> bool = Bool::value, "xpc_dictionary_get_bool";
-        get_int64 -> i64 = Int64::value, "xpc_dictionary_get_int64";
-        get_uint64 -> u64 = Uint64::value, "xpc_dictionary_get_uint64";
-        get_double -> f64 = Double::value, "xpc_dictionary_get_double";
+    /// Returns the value for `key` as a `T`, or `None` if the key is missing or holds another XPC
+    /// type.
+    ///
+    /// [`FromValue`] lists the types `T` can be and the XPC type each reads. A Rust string key, or a
+    /// value read as a Rust string, can fail, so it needs [`try_get_as`](Self::try_get_as) instead.
+    ///
+    /// ```
+    /// use xpc::message::Dictionary;
+    ///
+    /// let reply = Dictionary::builder()
+    ///     .insert(c"ok", true)
+    ///     .insert(c"offset", 4096_u64)
+    ///     .insert(c"name", c"worker")
+    ///     .build();
+    ///
+    /// assert_eq!(reply.get_as(c"ok"), Some(true));
+    /// assert_eq!(reply.get_as::<u64>(c"offset"), Some(4096));
+    /// assert_eq!(reply.get_as::<i64>(c"offset"), None);
+    /// assert_eq!(reply.get_as(c"name"), Some(c"worker"));
+    /// ```
+    #[doc(
+        alias = "xpc_dictionary_get_bool",
+        alias = "xpc_dictionary_get_int64",
+        alias = "xpc_dictionary_get_uint64",
+        alias = "xpc_dictionary_get_double",
+        alias = "xpc_dictionary_get_date",
+        alias = "xpc_dictionary_get_string",
+        alias = "xpc_dictionary_get_data",
+        alias = "xpc_dictionary_get_uuid",
+        alias = "xpc_dictionary_get_dictionary",
+        alias = "xpc_dictionary_get_array",
+        alias = "xpc_dictionary_dup_fd"
+    )]
+    #[must_use]
+    #[inline]
+    pub fn get_as<'a, T>(&'a self, key: &(impl Key<Error = Infallible> + ?Sized)) -> Option<T>
+    where
+        T: FromValue<'a, Error = Infallible>,
+    {
+        let Ok(value) = key.with_key(|key| self.get_object(key));
+        convert::read(value)
+    }
+
+    /// Returns the value for `key` as a `T` like [`get_as`](Self::get_as), or fails if a Rust
+    /// string key holds a nul or a value read as a Rust string isn't UTF-8.
+    ///
+    /// A bad key is an error, never `None`, so it can't pass for a missing one.
+    ///
+    /// ```
+    /// use xpc::message::{Dictionary, GetError};
+    ///
+    /// # fn main() -> Result<(), GetError> {
+    /// let values = Dictionary::builder().insert(c"user", c"ada").build();
+    /// let name = std::string::String::from("user");
+    ///
+    /// let value: Option<&str> = values.try_get_as(name.as_str())?;
+    /// assert_eq!(value, Some("ada"));
+    /// assert!(matches!(values.try_get_as::<&str>("us\0er"), Err(GetError::Key(_))));
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GetError::Key`] if the key holds a nul, and [`GetError::Value`] if a value read as
+    /// a Rust string isn't UTF-8.
+    #[inline]
+    pub fn try_get_as<'a, T>(&'a self, key: &(impl Key + ?Sized)) -> Result<Option<T>, GetError>
+    where
+        T: FromValue<'a>,
+    {
+        let value = key
+            .with_key(|key| self.get_object(key))
+            .map_err(Into::into)?;
+        convert::try_read(value)
+    }
+
+    deprecated_getters! {
+        get_bool -> bool;
+        get_int64 -> i64;
+        get_uint64 -> u64;
+        get_double -> f64;
+        get_data -> &[u8];
+        get_dictionary -> &Dictionary;
+        get_array -> &Array;
+        get_endpoint -> &Endpoint;
     }
 
     /// Returns the date for `key` in nanoseconds since the Unix epoch, or `None` if the key is
     /// missing or holds another type.
-    ///
-    /// [`xpc_dictionary_get_date`](libxpc_sys::xpc_dictionary_get_date) returns 0 in both cases.
-    #[doc(alias = "xpc_dictionary_get_date")]
+    #[deprecated(note = "use `get_as::<&Date>(key).map(Date::unix_nanos)`")]
     #[must_use]
     #[inline]
     pub fn get_date(&self, key: &CStr) -> Option<i64> {
-        self.get_object(key)?
-            .downcast_ref::<Date>()
-            .map(Date::unix_nanos)
+        self.get_as(key).map(Date::unix_nanos)
     }
 
     /// Returns the string for `key`, or `None` if the key is missing or holds another type.
-    ///
-    /// This corresponds to [`xpc_dictionary_get_string`](libxpc_sys::xpc_dictionary_get_string).
-    #[doc(alias = "xpc_dictionary_get_string")]
+    #[deprecated(note = "use `get_as::<&CStr>`, or `try_get_as::<&str>` for UTF-8")]
     #[must_use]
     #[inline]
     pub fn get_string(&self, key: &CStr) -> Option<&CStr> {
-        // SAFETY: `self` is a live dictionary and `key` is a C string
-        let ptr = unsafe { xpc_dictionary_get_string(self.as_ptr(), key.as_ptr()) };
-        // SAFETY: A non-null result is a C string the dictionary owns while `self` is borrowed
-        (!ptr.is_null()).then(|| unsafe { String::ptr_to_c_str(ptr) })
-    }
-
-    /// Returns the bytes for `key`, or `None` if the key is missing or holds another type.
-    ///
-    /// [`xpc_dictionary_get_data`](libxpc_sys::xpc_dictionary_get_data) returns null in both cases,
-    /// and can also return null for empty data.
-    #[doc(alias = "xpc_dictionary_get_data")]
-    #[must_use]
-    #[inline]
-    pub fn get_data(&self, key: &CStr) -> Option<&[u8]> {
-        self.get_object(key)?
-            .downcast_ref::<Data>()
-            .map(Data::as_slice)
+        self.get_as(key)
     }
 
     /// Returns the UUID for `key`, or `None` if the key is missing or holds another type.
-    ///
-    /// This corresponds to [`xpc_dictionary_get_uuid`](libxpc_sys::xpc_dictionary_get_uuid).
-    #[doc(alias = "xpc_dictionary_get_uuid")]
+    #[deprecated(note = "use `get_as::<&Uuid>(key).map(Uuid::as_bytes)`")]
     #[must_use]
     #[inline]
     pub fn get_uuid(&self, key: &CStr) -> Option<&[u8; 16]> {
-        // SAFETY: `self` is a live dictionary and `key` is a C string
-        let ptr = unsafe { xpc_dictionary_get_uuid(self.as_ptr(), key.as_ptr()) };
-        // SAFETY: A non-null result is 16 bytes the dictionary owns while `self` is borrowed
-        (!ptr.is_null()).then(|| unsafe { &*ptr.cast() })
-    }
-
-    /// Returns the dictionary for `key`, or `None` if the key is missing or holds another type.
-    #[doc(alias = "xpc_dictionary_get_dictionary")]
-    #[must_use]
-    #[inline]
-    pub fn get_dictionary(&self, key: &CStr) -> Option<&Dictionary> {
-        self.get_object(key)?.downcast_ref()
-    }
-
-    /// Returns the array for `key`, or `None` if the key is missing or holds another type.
-    #[doc(alias = "xpc_dictionary_get_array")]
-    #[must_use]
-    #[inline]
-    pub fn get_array(&self, key: &CStr) -> Option<&Array> {
-        self.get_object(key)?.downcast_ref()
+        self.get_as(key).map(Uuid::as_bytes)
     }
 
     /// Returns the file descriptor for `key`, or `None` if the key is missing or holds another
-    /// type. [`Fd::dup`] gives the process its own copy.
-    #[doc(alias = "xpc_dictionary_dup_fd")]
+    /// type.
+    #[deprecated(note = "use `get_as::<&Fd>`")]
     #[must_use]
     #[inline]
     pub fn get_fd(&self, key: &CStr) -> Option<&Fd> {
-        self.get_object(key)?.downcast_ref()
-    }
-
-    /// Returns the endpoint for `key`, or `None` if the key is missing or holds another type.
-    /// [`PeerConnection::connect_endpoint`](crate::connection::PeerConnection::connect_endpoint)
-    /// connects through it.
-    #[must_use]
-    #[inline]
-    pub fn get_endpoint(&self, key: &CStr) -> Option<&Endpoint> {
-        self.get_object(key)?.downcast_ref()
+        self.get_as(key)
     }
 
     /// Returns the number of keys.
@@ -758,7 +786,7 @@ extend!(DictionaryBuilder, ReplyBuilder);
 ///     .map(|(key, n)| (key, Int64::new(n)))
 ///     .collect::<DictionaryBuilder>()
 ///     .build();
-/// assert_eq!(message.get_int64(c"height"), Some(600));
+/// assert_eq!(message.get_as::<i64>(c"height"), Some(600));
 /// ```
 ///
 /// # Panics

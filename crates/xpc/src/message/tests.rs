@@ -1,10 +1,16 @@
-use libxpc_sys::_xpc_error_connection_invalid;
+use libxpc_sys::{_xpc_error_connection_invalid, xpc_string_create_with_format};
 
 use super::{
     Array, Bool, Data, Date, Dictionary, Double, Endpoint, Fd, Int64, Null, String, Uint64, Uuid,
     Value, ValueRef,
 };
 use crate::{connection::Listener, object::Object, rc::Retained};
+
+/// Returns an XPC string with a nul between `a` and `b`, which `String::new` can't make.
+pub(crate) fn with_inner_nul() -> Retained<String> {
+    // SAFETY: The format takes one `int`, and libxpc returns a new string with one retain
+    unsafe { Retained::from_raw(xpc_string_create_with_format(c"a%cb".as_ptr(), 0).cast()) }
+}
 
 /// Returns an object of a type this crate doesn't wrap. libxpc's error objects are one.
 pub(crate) fn unwrapped() -> Retained<Object> {

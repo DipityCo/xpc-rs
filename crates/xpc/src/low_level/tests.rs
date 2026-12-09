@@ -83,11 +83,11 @@ fn a_received_message_can_be_sent_and_copied() {
 
     client.send_message(Dictionary::builder().insert(c"n", 1).build());
     let received = rx.recv_timeout(TIMEOUT).unwrap();
-    assert_eq!(received.copy().get_int64(c"n"), Some(1));
+    assert_eq!(received.copy().get_as::<i64>(c"n"), Some(1));
 
     let (reply_tx, reply_rx) = mpsc::channel();
     client.send_message_with_reply(&received, move |reply| {
-        let _ = reply_tx.send(reply.ok().map(|reply| reply.get_bool(c"replied")));
+        let _ = reply_tx.send(reply.ok().map(|reply| reply.get_as::<bool>(c"replied")));
     });
     assert_eq!(reply_rx.recv_timeout(TIMEOUT).unwrap(), Some(Some(true)));
     client.cancel();
@@ -120,7 +120,7 @@ fn events_follow_libxpcs_lifecycle() {
     let (tx, rx) = mpsc::channel();
     let client = connect_to(&listener).activate(move |_, event| {
         let _ = tx.send(match event {
-            Event::Message(message) => Ok(message.get_int64(c"n")),
+            Event::Message(message) => Ok(message.get_as::<i64>(c"n")),
             Event::Error(error) => Err(error.kind()),
             Event::Peer(_) => Err(ErrorKind::Other),
         });
@@ -310,7 +310,7 @@ fn concurrent_sends_of_one_received_message_all_arrive() {
     let (tx, rx) = mpsc::channel();
     let client = connect_to(&listener).activate(move |_, event| {
         if let Event::Message(message) = event {
-            let _ = tx.send(message.get_int64(c"n"));
+            let _ = tx.send(message.get_as::<i64>(c"n"));
         }
     });
 
@@ -354,7 +354,7 @@ fn debug_of_a_received_message_races_its_reply_safely() {
         let reply = client
             .send_message_with_reply_sync(Dictionary::builder().insert(c"n", n).build())
             .unwrap();
-        assert_eq!(reply.get_bool(c"replied"), Some(true));
+        assert_eq!(reply.get_as::<bool>(c"replied"), Some(true));
     }
     client.cancel();
     listener.cancel();
@@ -398,7 +398,7 @@ fn debug_of_a_container_locks_the_received_messages_in_it() {
         let reply = client
             .send_message_with_reply_sync(Dictionary::builder().insert(c"n", n).build())
             .unwrap();
-        assert_eq!(reply.get_bool(c"replied"), Some(true));
+        assert_eq!(reply.get_as::<bool>(c"replied"), Some(true));
     }
     client.cancel();
     listener.cancel();
@@ -431,7 +431,7 @@ fn a_reply_racing_a_send_answers_once() {
     let (forwards_tx, forwards) = mpsc::channel();
     let client = connect_to(&listener).activate(move |_, event| {
         if let Event::Message(message) = event {
-            let _ = forwards_tx.send(message.get_int64(c"n"));
+            let _ = forwards_tx.send(message.get_as::<i64>(c"n"));
         }
     });
 
@@ -441,7 +441,8 @@ fn a_reply_racing_a_send_answers_once() {
             Dictionary::builder().insert(c"n", n).build(),
             move |reply| {
                 let reply = reply.unwrap();
-                let _ = reply_tx.send((reply.get_bool(c"replied"), reply.get_int64(c"n")));
+                let _ =
+                    reply_tx.send((reply.get_as::<bool>(c"replied"), reply.get_as::<i64>(c"n")));
             },
         );
         // Whichever call takes the reply port first answers the request. The forward then arrives
@@ -552,7 +553,7 @@ fn a_handler_on_a_concurrent_queue_runs_one_event_at_a_time() {
     let (tx, rx) = mpsc::channel();
     let client = connect_to(&listener).activate(move |_, event| {
         if let Event::Message(message) = event {
-            let _ = tx.send(message.get_int64(c"seen"));
+            let _ = tx.send(message.get_as::<i64>(c"seen"));
         }
     });
 

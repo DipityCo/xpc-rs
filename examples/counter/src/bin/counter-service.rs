@@ -57,14 +57,14 @@ impl State {
             return;
         };
         match (
-            request.get_string(OP).map(CStr::to_bytes),
-            request.get_string(NAME),
+            request.get_as::<&CStr>(OP).map(CStr::to_bytes),
+            request.get_as::<&CStr>(NAME),
         ) {
             (Some(b"incr"), Some(name)) => {
                 let value = {
                     let mut counts = self.counts.lock().unwrap();
                     let count = counts.entry(name.to_owned()).or_default();
-                    *count = count.saturating_add(request.get_int64(BY).unwrap_or(1));
+                    *count = count.saturating_add(request.get_as::<i64>(BY).unwrap_or(1));
                     *count
                 };
                 reply.insert(VALUE, value).send();

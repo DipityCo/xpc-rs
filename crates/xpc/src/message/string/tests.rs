@@ -1,7 +1,5 @@
-use libxpc_sys::xpc_string_create_with_format;
-
 use super::String;
-use crate::rc::Retained;
+use crate::message::tests::with_inner_nul;
 
 #[test]
 #[expect(
@@ -10,12 +8,6 @@ use crate::rc::Retained;
 )]
 fn a_null_pointer_is_an_empty_string() {
     assert_eq!(unsafe { String::ptr_to_c_str(std::ptr::null()) }, c"");
-}
-
-/// Returns an XPC string with a nul between `a` and `b`, which `String::new` can't make.
-fn with_inner_nul() -> Retained<String> {
-    // SAFETY: The format takes one `int`, and libxpc returns a new string with one retain
-    unsafe { Retained::from_raw(xpc_string_create_with_format(c"a%cb".as_ptr(), 0).cast()) }
 }
 
 #[test]

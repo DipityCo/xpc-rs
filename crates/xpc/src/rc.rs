@@ -68,9 +68,9 @@ pub(crate) fn debug_assert_is<T: XpcObject>(obj: &Object) {
 ///
 /// let message = Dictionary::builder().insert(c"width", 800).build();
 /// let shared = message.clone();
-/// let width = thread::spawn(move || shared.get_int64(c"width")).join().unwrap();
+/// let width = thread::spawn(move || shared.get_as::<i64>(c"width")).join().unwrap();
 /// assert_eq!(width, Some(800));
-/// assert_eq!(message.get_int64(c"width"), Some(800));
+/// assert_eq!(message.get_as::<i64>(c"width"), Some(800));
 /// ```
 #[doc(alias = "xpc_release")]
 pub struct Retained<T: XpcObject> {

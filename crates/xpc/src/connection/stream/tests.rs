@@ -432,7 +432,7 @@ fn a_stream_that_falls_behind_suspends_until_it_catches_up() {
     let rest: Vec<_> = block_on(
         peer.by_ref()
             .take(usize::try_from(COUNT).unwrap() - (SUSPEND_AT - RESUME_AT))
-            .map(|message| message.unwrap().get_int64(c"n"))
+            .map(|message| message.unwrap().get_as::<i64>(c"n"))
             .collect(),
     );
     let first = i64::try_from(SUSPEND_AT - RESUME_AT).unwrap();

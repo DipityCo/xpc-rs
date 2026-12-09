@@ -1,12 +1,12 @@
 use std::{
-    ffi::CString,
+    ffi::{CStr, CString},
     ops::ControlFlow,
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
 use super::{Dictionary, DictionaryBuilder};
 use crate::{
-    message::{Data, Date, InsertError, Int64, String, Uuid, ValueRef, tests::endpoint},
+    message::{Data, Date, Endpoint, InsertError, Int64, String, Uuid, ValueRef, tests::endpoint},
     object::non_null_or_abort,
     rc::Retained,
     tests::{SIGABRT, in_child, signal_from_child},
@@ -48,25 +48,31 @@ fn typed_inserts_and_getters() {
         .insert(c"uuid", Uuid::new([9; 16]))
         .build();
 
-    assert_eq!(dict.get_bool(c"bool"), Some(true));
-    assert_eq!(dict.get_int64(c"int64"), Some(-3));
-    assert_eq!(dict.get_uint64(c"uint64"), Some(u64::MAX));
-    assert_eq!(dict.get_double(c"double"), Some(2.5));
-    assert_eq!(dict.get_date(c"date"), Some(-5));
-    assert_eq!(dict.get_string(c"string"), Some(c"s"));
-    assert_eq!(dict.get_data(c"data"), Some(&b"d"[..]));
-    assert_eq!(dict.get_data(c"empty"), Some(&b""[..]));
-    assert_eq!(dict.get_uuid(c"uuid"), Some(&[9; 16]));
+    assert_eq!(dict.get_as::<bool>(c"bool"), Some(true));
+    assert_eq!(dict.get_as::<i64>(c"int64"), Some(-3));
+    assert_eq!(dict.get_as::<u64>(c"uint64"), Some(u64::MAX));
+    assert_eq!(dict.get_as::<f64>(c"double"), Some(2.5));
+    assert_eq!(
+        dict.get_as::<&Date>(c"date").map(Date::unix_nanos),
+        Some(-5)
+    );
+    assert_eq!(dict.get_as::<&CStr>(c"string"), Some(c"s"));
+    assert_eq!(dict.get_as::<&[u8]>(c"data"), Some(&b"d"[..]));
+    assert_eq!(dict.get_as::<&[u8]>(c"empty"), Some(&b""[..]));
+    assert_eq!(
+        dict.get_as::<&Uuid>(c"uuid").map(Uuid::as_bytes),
+        Some(&[9; 16])
+    );
 
-    assert_eq!(dict.get_bool(c"missing"), None);
-    assert_eq!(dict.get_int64(c"string"), None);
-    assert_eq!(dict.get_uint64(c"missing"), None);
-    assert_eq!(dict.get_double(c"int64"), None);
-    assert_eq!(dict.get_double(c"missing"), None);
-    assert_eq!(dict.get_date(c"missing"), None);
-    assert_eq!(dict.get_string(c"data"), None);
-    assert_eq!(dict.get_data(c"missing"), None);
-    assert_eq!(dict.get_uuid(c"string"), None);
+    assert_eq!(dict.get_as::<bool>(c"missing"), None);
+    assert_eq!(dict.get_as::<i64>(c"string"), None);
+    assert_eq!(dict.get_as::<u64>(c"missing"), None);
+    assert_eq!(dict.get_as::<f64>(c"int64"), None);
+    assert_eq!(dict.get_as::<f64>(c"missing"), None);
+    assert_eq!(dict.get_as::<&Date>(c"missing").map(Date::unix_nanos), None);
+    assert_eq!(dict.get_as::<&CStr>(c"data"), None);
+    assert_eq!(dict.get_as::<&[u8]>(c"missing"), None);
+    assert_eq!(dict.get_as::<&Uuid>(c"string").map(Uuid::as_bytes), None);
 }
 
 #[test]
@@ -77,10 +83,10 @@ fn stored_defaults_differ_from_missing_values() {
         .insert(c"date", Date::from_unix_nanos(0))
         .insert(c"nan", f64::NAN)
         .build();
-    assert_eq!(dict.get_bool(c"bool"), Some(false));
-    assert!(dict.get_double(c"nan").is_some_and(f64::is_nan));
-    assert_eq!(dict.get_int64(c"int64"), Some(0));
-    assert_eq!(dict.get_date(c"date"), Some(0));
+    assert_eq!(dict.get_as::<bool>(c"bool"), Some(false));
+    assert!(dict.get_as::<f64>(c"nan").is_some_and(f64::is_nan));
+    assert_eq!(dict.get_as::<i64>(c"int64"), Some(0));
+    assert_eq!(dict.get_as::<&Date>(c"date").map(Date::unix_nanos), Some(0));
 }
 
 #[test]
@@ -100,20 +106,23 @@ fn nested_values_and_file_descriptors() {
         .insert(c"endpoint", &endpoint)
         .build();
 
-    let inner = dict.get_dictionary(c"inner").unwrap();
-    assert_eq!(inner.get_int64(c"n"), Some(1));
-    assert_eq!(dict.get_array(c"list").unwrap().get_int64(0), Some(2));
-    assert!(dict.get_fd(c"fd").unwrap().dup().is_ok());
-    assert_eq!(dict.get_endpoint(c"endpoint"), Some(&*endpoint));
+    let inner = dict.get_as::<&Dictionary>(c"inner").unwrap();
+    assert_eq!(inner.get_as::<i64>(c"n"), Some(1));
+    assert_eq!(
+        dict.get_as::<&Array>(c"list").unwrap().get_as::<i64>(0),
+        Some(2)
+    );
+    assert!(dict.get_as::<&Fd>(c"fd").unwrap().dup().is_ok());
+    assert_eq!(dict.get_as::<&Endpoint>(c"endpoint"), Some(&*endpoint));
 
-    assert!(dict.get_dictionary(c"list").is_none());
-    assert!(dict.get_array(c"missing").is_none());
-    assert!(dict.get_fd(c"inner").is_none());
-    assert!(dict.get_dictionary(c"missing").is_none());
-    assert!(dict.get_array(c"inner").is_none());
-    assert!(dict.get_fd(c"missing").is_none());
-    assert!(dict.get_endpoint(c"fd").is_none());
-    assert!(dict.get_endpoint(c"missing").is_none());
+    assert!(dict.get_as::<&Dictionary>(c"list").is_none());
+    assert!(dict.get_as::<&Array>(c"missing").is_none());
+    assert!(dict.get_as::<&Fd>(c"inner").is_none());
+    assert!(dict.get_as::<&Dictionary>(c"missing").is_none());
+    assert!(dict.get_as::<&Array>(c"inner").is_none());
+    assert!(dict.get_as::<&Fd>(c"missing").is_none());
+    assert!(dict.get_as::<&Endpoint>(c"fd").is_none());
+    assert!(dict.get_as::<&Endpoint>(c"missing").is_none());
 }
 
 #[test]
@@ -136,7 +145,7 @@ fn copies_are_independent() {
     let dict = Dictionary::builder().insert(c"n", 1).build();
     let copy = dict.copy();
     assert_ne!(copy.as_ptr(), dict.as_ptr());
-    assert_eq!(copy.get_int64(c"n"), Some(1));
+    assert_eq!(copy.get_as::<i64>(c"n"), Some(1));
 }
 
 #[cfg(debug_assertions)]
@@ -228,14 +237,14 @@ fn builders_collect_and_extend() {
         .build();
     let copy = dict.iter().collect::<DictionaryBuilder>().build();
     assert_eq!(copy.len(), 2);
-    assert_eq!(copy.get_int64(c"a"), Some(1));
+    assert_eq!(copy.get_as::<i64>(c"a"), Some(1));
 
     let mut builder = DictionaryBuilder::default();
     builder.extend([(c"a", Int64::new(1)), (c"a", Int64::new(2))]);
     builder.extend([(c"s".to_owned(), String::new(c"t"))]);
     let dict = builder.build();
-    assert_eq!(dict.get_int64(c"a"), Some(2));
-    assert_eq!(dict.get_string(c"s"), Some(c"t"));
+    assert_eq!(dict.get_as::<i64>(c"a"), Some(2));
+    assert_eq!(dict.get_as::<&CStr>(c"s"), Some(c"t"));
 }
 
 #[cfg(debug_assertions)]
@@ -257,9 +266,9 @@ fn replies_take_rust_values() {
     .try_insert("text", "value")
     .unwrap();
     reply.extend([(c"m", 2)]);
-    assert_eq!(reply.dict.get_uint64(c"n"), Some(1));
-    assert_eq!(reply.dict.get_string(c"text"), Some(c"value"));
-    assert_eq!(reply.dict.get_int64(c"m"), Some(2));
+    assert_eq!(reply.dict.get_as::<u64>(c"n"), Some(1));
+    assert_eq!(reply.dict.get_as::<&CStr>(c"text"), Some(c"value"));
+    assert_eq!(reply.dict.get_as::<i64>(c"m"), Some(2));
 
     let reply = || super::ReplyBuilder {
         dict: Dictionary::builder().build(),
@@ -306,4 +315,43 @@ fn deprecated_inserts_match_insert() {
     deprecated_inserts_match_insert!(super::ReplyBuilder {
         dict: Dictionary::builder().build(),
     });
+}
+
+#[test]
+#[expect(deprecated, reason = "the typed getters stay until they're removed")]
+fn deprecated_getters_match_get_as() {
+    use std::os::fd::AsFd;
+
+    use crate::message::{Array, Fd};
+
+    let fd = Fd::new(std::io::stdin().as_fd()).unwrap();
+    let dict = Dictionary::builder()
+        .insert(c"bool", true)
+        .insert(c"int64", -3)
+        .insert(c"uint64", 3_u64)
+        .insert(c"double", 2.5)
+        .insert(c"date", Date::from_unix_nanos(-5))
+        .insert(c"string", c"s")
+        .insert(c"data", b"d")
+        .insert(c"uuid", Uuid::new([9; 16]))
+        .insert(c"dictionary", Dictionary::builder().build())
+        .insert(c"array", Array::builder().build())
+        .insert(c"fd", &fd)
+        .insert(c"endpoint", endpoint())
+        .build();
+
+    assert_eq!(dict.get_bool(c"bool"), Some(true));
+    assert_eq!(dict.get_int64(c"int64"), Some(-3));
+    assert_eq!(dict.get_uint64(c"uint64"), Some(3));
+    assert_eq!(dict.get_double(c"double"), Some(2.5));
+    assert_eq!(dict.get_date(c"date"), Some(-5));
+    assert_eq!(dict.get_string(c"string"), Some(c"s"));
+    assert_eq!(dict.get_data(c"data"), Some(&b"d"[..]));
+    assert_eq!(dict.get_uuid(c"uuid"), Some(&[9; 16]));
+    assert!(dict.get_dictionary(c"dictionary").is_some());
+    assert!(dict.get_array(c"array").is_some());
+    assert!(dict.get_fd(c"fd").is_some());
+    assert!(dict.get_endpoint(c"endpoint").is_some());
+    assert_eq!(dict.get_int64(c"uint64"), None);
+    assert_eq!(dict.get_string(c"missing"), None);
 }
