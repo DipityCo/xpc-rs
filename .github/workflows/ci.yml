@@ -111,20 +111,32 @@ jobs:
           --fail-under-lines 100 --fail-under-regions 100 --fail-under-functions 100
 
   # ThreadSanitizer checks the unsafe code's thread-safety claims, which the race tests otherwise
-  # check only by timing. It needs nightly and a std built with it. libxpc's timing differs between
-  # releases, so it runs on the oldest and newest runner.
-  thread-sanitizer:
-    name: thread-sanitizer (${{ matrix.os }})
+  # check only by timing. libxpc's timing differs between releases, so it runs on the oldest and
+  # newest runner.
+  #
+  # AddressSanitizer replaces malloc for the whole process, so it also tracks libxpc's allocations.
+  # It catches Rust code that reads XPC-owned memory out of bounds or after a release, such as a
+  # borrowed string or byte view that outlives its object. Its leak check stays off, because
+  # libdispatch still holds cancelled connections' allocations when the test process exits.
+  #
+  # Both need nightly and a std built with the sanitizer.
+  sanitizer:
+    name: ${{ matrix.sanitizer }}-sanitizer (${{ matrix.os }})
     needs: plan
     if: needs.plan.outputs.full == 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
+          - sanitizer: thread
+            os: macos-26
             target: aarch64-apple-darwin
-          - os: macos-15-intel
+          - sanitizer: thread
+            os: macos-15-intel
             target: x86_64-apple-darwin
+          - sanitizer: address
+            os: macos-26
+            target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
     # Stable accepts these nightly flags with RUSTC_BOOTSTRAP. They're env vars so that rust-cache
     # hashes them into its key. Without the link arg, the Intel leg stays unsigned, so CI also runs
@@ -132,8 +144,8 @@ jobs:
     env:
       RUSTC_BOOTSTRAP: 1
       CARGO_UNSTABLE_BUILD_STD: std
-      RUSTFLAGS: -Zsanitizer=thread
-      CARGO_TARGET_DIR: target-tsan
+      RUSTFLAGS: -Zsanitizer=${{ matrix.sanitizer }}
+      CARGO_TARGET_DIR: target-${{ matrix.sanitizer }}
     steps:
       - uses: actions/checkout@v5
       - run: echo "RUSTUP_VERSION=$(rustup --version 2>/dev/null)" >> "$GITHUB_ENV"
@@ -141,18 +153,18 @@ jobs:
       # newer than the build. So the toolchain is cached with the target dir, and restored before
       # the install, which then finds it current and leaves its files alone. rust-cache prunes the
       # workspace's `target` before saving, even with `cache-targets` off, so the build goes to
-      # `target-tsan`.
+      # its own directory.
       - uses: Swatinem/rust-cache@v2
         with:
           cache-targets: false
           cache-directories: |
             ~/.rustup/toolchains/stable-${{ matrix.target }}
             ~/.rustup/update-hashes/stable-${{ matrix.target }}
-            target-tsan
+            target-${{ matrix.sanitizer }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rust-src
-      - run: cargo test --target ${{ matrix.target }} -p xpc --lib
+      - run: cargo test --target ${{ matrix.target }} -p xpc --lib --all-features
 
   # docs.rs builds with nightly, `--cfg docsrs`, every feature and each target in the crates'
   # metadata, so the `doc_cfg` path compiles only there
@@ -203,7 +215,7 @@ jobs:
   # The one required check. It passes when every job passed or was skipped for this run.
   ci:
     if: always()
-    needs: [plan, test, lint, coverage, thread-sanitizer, docs-rs, bindings]
+    needs: [plan, test, lint, coverage, sanitizer, docs-rs, bindings]
     runs-on: ubuntu-latest
     steps:
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
