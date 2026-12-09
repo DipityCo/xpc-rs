@@ -125,6 +125,53 @@ jobs:
       - run: cargo deny --manifest-path examples/counter/Cargo.toml check advisories
       - run: cargo deny --manifest-path crates/libxpc-sys/generate/Cargo.toml check advisories
 
+  # Compares each crate's API with the PR's base and fails on a breaking change unless the PR
+  # title marks it with `!`, as in `feat!:`. release-plz picks the version from the same check, so
+  # this keeps the commit and changelog consistent with it. The title is read when the job runs,
+  # because a re-run reuses the original event, so re-running after fixing the title is enough.
+  semver:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    # The global flags' link arg is for Apple's linker, and Linux's linker rejects it
+    env:
+      RUSTFLAGS: ""
+      RUSTDOCFLAGS: ""
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-semver-checks@0.52.0
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          status=0
+          cargo semver-checks --workspace --baseline-rev "$BASE" > "$RUNNER_TEMP/semver.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/semver.log"
+          if [ "$status" = 0 ]; then
+            exit 0
+          fi
+          if ! grep -q 'semver requires new major version' "$RUNNER_TEMP/semver.log"; then
+            echo "::error::cargo-semver-checks failed without reporting a breaking change"
+            exit 1
+          fi
+          title=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json title --jq .title)
+          marked='^[a-z]+(\([^)]*\))?!:'
+          if [[ "$title" =~ $marked ]]; then
+            echo "::notice::The PR title marks the breaking change"
+            exit 0
+          fi
+          echo "::error::This PR breaks the API. Mark it in the title, as in \`feat!: ...\`."
+          exit 1
+
   coverage:
     runs-on: macos-26
     steps:
@@ -245,7 +292,7 @@ jobs:
   # The one required check. It passes when every job passed or was skipped for this run.
   ci:
     if: always()
-    needs: [plan, test, lint, deny, advisories, coverage, sanitizer, docs-rs, bindings]
+    needs: [plan, test, lint, deny, advisories, semver, coverage, sanitizer, docs-rs, bindings]
     runs-on: ubuntu-latest
     steps:
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
