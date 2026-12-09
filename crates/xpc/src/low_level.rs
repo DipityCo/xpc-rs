@@ -6,8 +6,7 @@
 
 use std::{
     cell::UnsafeCell,
-    ffi::{CStr, CString, c_void},
-    io,
+    ffi::{CStr, c_void},
     mem::ManuallyDrop,
     ops::Deref,
     ptr::{self, NonNull},
@@ -16,23 +15,31 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+#[cfg(feature = "macos-12")]
+use std::{ffi::CString, io};
 
 use libxpc_sys::{
     XPC_CONNECTION_MACH_SERVICE_LISTENER, XPC_CONNECTION_MACH_SERVICE_PRIVILEGED, au_asid_t, gid_t,
-    pid_t, uid_t, xpc_connection_activate, xpc_connection_cancel,
-    xpc_connection_copy_invalidation_reason, xpc_connection_create,
+    pid_t, uid_t, xpc_connection_activate, xpc_connection_cancel, xpc_connection_create,
     xpc_connection_create_from_endpoint, xpc_connection_create_mach_service,
     xpc_connection_get_asid, xpc_connection_get_egid, xpc_connection_get_euid,
     xpc_connection_get_name, xpc_connection_get_pid, xpc_connection_resume,
     xpc_connection_send_barrier, xpc_connection_send_message,
     xpc_connection_send_message_with_reply, xpc_connection_send_message_with_reply_sync,
-    xpc_connection_set_event_handler, xpc_connection_set_peer_code_signing_requirement,
+    xpc_connection_set_event_handler, xpc_connection_suspend, xpc_connection_t,
+    xpc_endpoint_create,
+};
+#[cfg(feature = "macos-12")]
+use libxpc_sys::{
+    xpc_connection_copy_invalidation_reason, xpc_connection_set_peer_code_signing_requirement,
+};
+#[cfg(feature = "macos-14-4")]
+use libxpc_sys::{
     xpc_connection_set_peer_entitlement_exists_requirement,
     xpc_connection_set_peer_entitlement_matches_value_requirement,
     xpc_connection_set_peer_lightweight_code_requirement,
     xpc_connection_set_peer_platform_identity_requirement,
-    xpc_connection_set_peer_team_identity_requirement, xpc_connection_suspend, xpc_connection_t,
-    xpc_endpoint_create,
+    xpc_connection_set_peer_team_identity_requirement,
 };
 
 use crate::{
@@ -43,23 +50,31 @@ use crate::{
     rc::{Retained, xpc_object},
 };
 
+#[cfg(feature = "macos-12")]
 unsafe extern "C" {
     fn free(ptr: *mut c_void);
 }
 
 /// One of the requirements libxpc can check a peer against. A connection takes at most one.
+#[cfg(feature = "macos-12")]
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum PeerRequirement<'a> {
     CodeSigning(&'a CStr),
+    #[cfg(feature = "macos-14-4")]
     TeamIdentity(Option<&'a CStr>),
+    #[cfg(feature = "macos-14-4")]
     PlatformIdentity(Option<&'a CStr>),
+    #[cfg(feature = "macos-14-4")]
     Entitlement(&'a CStr),
     /// The value is a `Bool`, `String` or `Int64`, the only types libxpc accepts.
+    #[cfg(feature = "macos-14-4")]
     EntitlementValue(&'a CStr, &'a Object),
+    #[cfg(feature = "macos-14-4")]
     Lightweight(&'a Dictionary),
 }
 
 /// Returns `identifier`'s pointer, or null for `None`, which libxpc reads as "any identifier".
+#[cfg(feature = "macos-14-4")]
 #[inline]
 fn nullable(identifier: Option<&CStr>) -> *const std::ffi::c_char {
     identifier.map_or(ptr::null(), CStr::as_ptr)
@@ -219,6 +234,7 @@ impl Connection {
     ///
     /// This corresponds to
     /// [`xpc_connection_copy_invalidation_reason`](libxpc_sys::xpc_connection_copy_invalidation_reason).
+    #[cfg(feature = "macos-12")]
     #[doc(alias = "xpc_connection_copy_invalidation_reason")]
     #[inline]
     pub(crate) fn invalidation_reason(&self) -> Option<CString> {
@@ -483,6 +499,7 @@ impl InactiveConnection {
     /// message carries libxpc's code. For a code-signing requirement it can't parse, that is
     /// `EINVAL` on macOS 26 and a Security framework status such as `errSecCSReqInvalid` (-67052)
     /// on macOS 15.
+    #[cfg(feature = "macos-12")]
     #[doc(alias = "xpc_connection_set_peer_code_signing_requirement")]
     pub(crate) fn set_peer_requirement(&self, requirement: PeerRequirement<'_>) -> io::Result<()> {
         let conn = self.conn.as_conn_ptr();
@@ -493,21 +510,25 @@ impl InactiveConnection {
                 PeerRequirement::CodeSigning(requirement) => {
                     xpc_connection_set_peer_code_signing_requirement(conn, requirement.as_ptr())
                 }
+                #[cfg(feature = "macos-14-4")]
                 PeerRequirement::TeamIdentity(identifier) => {
                     xpc_connection_set_peer_team_identity_requirement(conn, nullable(identifier))
                 }
+                #[cfg(feature = "macos-14-4")]
                 PeerRequirement::PlatformIdentity(identifier) => {
                     xpc_connection_set_peer_platform_identity_requirement(
                         conn,
                         nullable(identifier),
                     )
                 }
+                #[cfg(feature = "macos-14-4")]
                 PeerRequirement::Entitlement(entitlement) => {
                     xpc_connection_set_peer_entitlement_exists_requirement(
                         conn,
                         entitlement.as_ptr(),
                     )
                 }
+                #[cfg(feature = "macos-14-4")]
                 PeerRequirement::EntitlementValue(entitlement, value) => {
                     xpc_connection_set_peer_entitlement_matches_value_requirement(
                         conn,
@@ -515,6 +536,7 @@ impl InactiveConnection {
                         value.as_ptr(),
                     )
                 }
+                #[cfg(feature = "macos-14-4")]
                 PeerRequirement::Lightweight(lwcr) => {
                     xpc_connection_set_peer_lightweight_code_requirement(conn, lwcr.as_ptr())
                 }
@@ -522,6 +544,7 @@ impl InactiveConnection {
         };
         let hint = match requirement {
             PeerRequirement::CodeSigning(_) => "",
+            #[cfg(feature = "macos-14-4")]
             _ => ", or this process has no code signature",
         };
         match code {
@@ -535,6 +558,7 @@ impl InactiveConnection {
 
     /// Requires the peer to satisfy `requirement`, if there is one, as
     /// [`set_peer_requirement`](Self::set_peer_requirement) does.
+    #[cfg(feature = "macos-12")]
     pub(crate) fn require(self, requirement: Option<PeerRequirement<'_>>) -> io::Result<Self> {
         if let Some(requirement) = requirement {
             self.set_peer_requirement(requirement)?;
@@ -637,6 +661,7 @@ impl InactiveListener {
 
     /// Requires every peer the listener accepts to satisfy `requirement`, if there is one, as
     /// [`InactiveConnection::require`] does.
+    #[cfg(feature = "macos-12")]
     pub(crate) fn require(self, requirement: Option<PeerRequirement<'_>>) -> io::Result<Self> {
         self.0.require(requirement).map(Self)
     }

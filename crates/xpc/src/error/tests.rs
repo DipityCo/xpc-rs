@@ -1,6 +1,8 @@
+#[cfg(feature = "macos-12")]
+use libxpc_sys::_xpc_error_peer_code_signing_requirement;
 use libxpc_sys::{
     _xpc_error_connection_interrupted, _xpc_error_connection_invalid,
-    _xpc_error_peer_code_signing_requirement, _xpc_error_termination_imminent,
+    _xpc_error_termination_imminent,
 };
 
 use super::{Error, ErrorKind};
@@ -25,6 +27,7 @@ fn kind_and_message_come_from_the_global() {
                 .cast(),
             ErrorKind::TerminationImminent,
         ),
+        #[cfg(feature = "macos-12")]
         (
             (&raw const _xpc_error_peer_code_signing_requirement)
                 .cast_mut()

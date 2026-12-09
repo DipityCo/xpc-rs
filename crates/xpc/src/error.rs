@@ -2,10 +2,11 @@
 
 use std::{ffi::CStr, fmt, ptr};
 
+#[cfg(feature = "macos-12")]
+use libxpc_sys::_xpc_error_peer_code_signing_requirement;
 use libxpc_sys::{
     _xpc_dictionary_s, _xpc_error_connection_interrupted, _xpc_error_connection_invalid,
-    _xpc_error_key_description, _xpc_error_peer_code_signing_requirement,
-    _xpc_error_termination_imminent, xpc_dictionary_get_string,
+    _xpc_error_key_description, _xpc_error_termination_imminent, xpc_dictionary_get_string,
 };
 
 use crate::{
@@ -34,6 +35,10 @@ pub enum ErrorKind {
     TerminationImminent,
     /// The peer doesn't meet the connection's [peer requirement](crate::connection::Requirement),
     /// of any kind. It arrives in place of the peer's message or reply.
+    ///
+    /// It arrives only on a connection with a peer requirement, which needs the `macos-12`
+    /// feature, so the variant needs it too.
+    #[cfg(feature = "macos-12")]
     #[doc(alias = "XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT")]
     PeerCodeSigningRequirement,
     /// An error without its own variant.
@@ -75,9 +80,11 @@ impl Error {
             ErrorKind::ConnectionInterrupted
         } else if self.is(&raw const _xpc_error_termination_imminent) {
             ErrorKind::TerminationImminent
-        } else if self.is(&raw const _xpc_error_peer_code_signing_requirement) {
-            ErrorKind::PeerCodeSigningRequirement
         } else {
+            #[cfg(feature = "macos-12")]
+            if self.is(&raw const _xpc_error_peer_code_signing_requirement) {
+                return ErrorKind::PeerCodeSigningRequirement;
+            }
             ErrorKind::Other
         }
     }

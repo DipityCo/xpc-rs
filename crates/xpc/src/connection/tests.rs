@@ -1,17 +1,22 @@
 use std::{
     cell::Cell,
-    ffi::{CStr, CString},
-    io,
+    ffi::CString,
     ops::ControlFlow,
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
+#[cfg(feature = "macos-12")]
+use std::{ffi::CStr, io};
 
-use super::{Listener, PeerConnection, Requirement, on_incoming, on_message};
+#[cfg(feature = "macos-14-4")]
+use super::Requirement;
+use super::{Listener, PeerConnection, on_incoming, on_message};
+#[cfg(feature = "macos-14-4")]
+use crate::message::{self, Bool};
 use crate::{
     error::{Error, ErrorKind},
     low_level::{Event, InactiveConnection, anonymous_listener},
-    message::{self, Bool, Data, Dictionary, Int64, ValueRef},
+    message::{Data, Dictionary, Int64, ValueRef},
     rc::Retained,
     tests::{SIGABRT, in_child, run_in_child, signal_from_child},
 };
@@ -107,6 +112,7 @@ fn missing_mach_services_report_invalid() {
         Some(ErrorKind::ConnectionInvalid)
     );
     assert_eq!(listener.name(), Some(MISSING));
+    #[cfg(feature = "macos-12")]
     assert!(listener.invalidation_reason().is_some());
 }
 
@@ -765,8 +771,10 @@ fn a_sender_fails_once_the_peer_leaves() {
     assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
 }
 
+#[cfg(feature = "macos-12")]
 const APPLE_ONLY: &CStr = c"anchor apple";
 
+#[cfg(feature = "macos-12")]
 /// Returns a code-signing requirement that this test binary meets, or `None` when the binary is
 /// unsigned, since unsigned code fails every requirement, even `always`. ld64 signs arm64 output
 /// ad hoc with the file name as the identifier, but leaves `x86_64` output unsigned.
@@ -775,6 +783,7 @@ fn own_requirement() -> Option<CString> {
         .map(|name| CString::new(format!("identifier \"{}\"", name.to_str().unwrap())).unwrap())
 }
 
+#[cfg(feature = "macos-12")]
 /// Returns the signing identifier of this test binary, which the linker signs with its file name,
 /// or `None` when it isn't signed.
 fn own_identifier() -> Option<CString> {
@@ -793,6 +802,7 @@ fn own_identifier() -> Option<CString> {
 /// Sends a request to `listener` on a connection that requires `requirement`, and returns the
 /// reply's error kind, or `None` when the reply arrives. A requirement libxpc rejects returns the
 /// builder's error kind.
+#[cfg(feature = "macos-14-4")]
 fn reply_error(
     listener: &Listener,
     requirement: Requirement<'_>,
@@ -843,11 +853,10 @@ fn builders_reach_missing_mach_services() {
     );
 
     let (handler, rx) = error_kinds();
-    let client = PeerConnection::builder(MISSING)
-        .peer_requirement(APPLE_ONLY)
-        .privileged()
-        .connect(handler)
-        .unwrap();
+    let builder = PeerConnection::builder(MISSING).privileged();
+    #[cfg(feature = "macos-12")]
+    let builder = builder.peer_requirement(APPLE_ONLY);
+    let client = builder.connect(handler).unwrap();
     client.send_message(message());
     assert_eq!(
         rx.recv_timeout(TIMEOUT).unwrap(),
@@ -866,8 +875,10 @@ fn builders_reach_missing_mach_services() {
     );
 
     let (tx, rx) = mpsc::channel();
-    let _listener = Listener::builder(MISSING)
-        .peer_requirement(APPLE_ONLY)
+    let builder = Listener::builder(MISSING);
+    #[cfg(feature = "macos-12")]
+    let builder = builder.peer_requirement(APPLE_ONLY);
+    let _listener = builder
         .listen(move |peer| {
             let _ = tx.send(peer.err().map(|error| error.kind()));
         })
@@ -878,6 +889,7 @@ fn builders_reach_missing_mach_services() {
     );
 }
 
+#[cfg(feature = "macos-12")]
 #[test]
 fn builders_reject_an_invalid_requirement() {
     // One handler type for both outcomes, since coverage scores each instantiation separately
@@ -918,6 +930,7 @@ fn builders_reject_an_invalid_requirement() {
     assert!(connect_endpoint(APPLE_ONLY).is_ok());
 }
 
+#[cfg(feature = "macos-12")]
 #[test]
 fn a_second_requirement_replaces_the_first() {
     let invalid = c"not a requirement ((";
@@ -937,6 +950,7 @@ fn a_second_requirement_replaces_the_first() {
     );
 }
 
+#[cfg(feature = "macos-12")]
 #[test]
 fn a_service_that_fails_the_requirement_is_refused() {
     let listener = replying_listener();
@@ -958,6 +972,7 @@ fn a_service_that_fails_the_requirement_is_refused() {
     );
 }
 
+#[cfg(feature = "macos-12")]
 #[test]
 fn a_service_that_meets_the_requirement_replies() {
     let Some(requirement) = own_requirement() else {
@@ -972,6 +987,7 @@ fn a_service_that_meets_the_requirement_replies() {
     assert_eq!(echoed_hello(&reply), Some(b"hi".to_vec()));
 }
 
+#[cfg(feature = "macos-14-4")]
 #[test]
 fn each_requirement_kind_refuses_a_service_without_it() {
     // An arm64 test binary is signed ad hoc, with no team, entitlements or Apple signature. An
@@ -1009,6 +1025,7 @@ fn each_requirement_kind_refuses_a_service_without_it() {
     }
 }
 
+#[cfg(feature = "macos-14-4")]
 #[test]
 fn a_service_that_meets_a_lightweight_requirement_replies() {
     let Some(identifier) = own_identifier() else {
@@ -1021,6 +1038,7 @@ fn a_service_that_meets_a_lightweight_requirement_replies() {
     assert_eq!(reply_error(&replying_listener(), requirement), Ok(None));
 }
 
+#[cfg(feature = "macos-14-4")]
 #[test]
 fn an_invalid_lightweight_requirement_is_rejected() {
     let listener = replying_listener();
@@ -1037,6 +1055,7 @@ fn an_invalid_lightweight_requirement_is_rejected() {
     }
 }
 
+#[cfg(feature = "macos-14-4")]
 #[test]
 fn a_listener_never_sees_a_client_without_the_entitlement() {
     let (tx, rx) = mpsc::channel();
@@ -1057,6 +1076,7 @@ fn a_listener_never_sees_a_client_without_the_entitlement() {
     assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
 }
 
+#[cfg(feature = "macos-12")]
 #[test]
 fn a_listener_never_sees_a_client_that_fails_the_requirement() {
     let (tx, rx) = mpsc::channel();
@@ -1073,6 +1093,7 @@ fn a_listener_never_sees_a_client_that_fails_the_requirement() {
     assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
 }
 
+#[cfg(feature = "macos-12")]
 #[test]
 fn a_listener_accepts_a_client_that_meets_the_requirement() {
     let Some(requirement) = own_requirement() else {
@@ -1147,6 +1168,7 @@ fn an_incoming_client_is_known_before_it_activates() {
     assert!(asid.is_some());
 }
 
+#[cfg(feature = "macos-12")]
 #[test]
 fn a_client_refused_by_its_listener_never_learns_its_peer() {
     let listener = Listener::anonymous_builder()
@@ -1377,6 +1399,7 @@ fn barriers_run_on_closed_connections() {
     let (tx, rx) = mpsc::channel();
     missing.send_barrier(move || _ = tx.send("invalid"));
     assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), "invalid");
+    #[cfg(feature = "macos-12")]
     assert!(missing.invalidation_reason().is_some());
 }
 
@@ -1402,9 +1425,11 @@ fn names_come_from_the_service() {
     assert_eq!(client.name(), None);
     assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), None);
     assert_eq!(listener.name(), None);
+    #[cfg(feature = "macos-12")]
     assert_eq!(listener.invalidation_reason(), None);
 }
 
+#[cfg(feature = "macos-12")]
 #[test]
 fn invalidation_reasons_appear_once_invalid() {
     let listener = replying_listener();

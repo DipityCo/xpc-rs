@@ -49,8 +49,10 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "macos-12")]
+use std::ffi::CString;
 use std::{
-    ffi::{CStr, CString},
+    ffi::CStr,
     future::Future,
     hash::{Hash, Hasher},
     io,
@@ -333,6 +335,7 @@ impl PeerConnection {
     ///
     /// This corresponds to
     /// [`xpc_connection_copy_invalidation_reason`](libxpc_sys::xpc_connection_copy_invalidation_reason).
+    #[cfg(feature = "macos-12")]
     #[doc(alias = "xpc_connection_copy_invalidation_reason")]
     #[must_use]
     #[inline]
@@ -560,6 +563,7 @@ impl Listener {
     ///
     /// This corresponds to
     /// [`xpc_connection_copy_invalidation_reason`](libxpc_sys::xpc_connection_copy_invalidation_reason).
+    #[cfg(feature = "macos-12")]
     #[doc(alias = "xpc_connection_copy_invalidation_reason")]
     #[must_use]
     #[inline]
@@ -596,6 +600,7 @@ pub struct PeerConnectionBuilder<'a> {
     builder: connection::PeerConnectionBuilder<'a>,
 }
 
+#[cfg(feature = "macos-12")]
 impl<'a> PeerConnectionBuilder<'a> {
     /// Requires the service to meet `requirement`, as
     /// [`connection::PeerConnectionBuilder::peer_requirement`] does. A message or reply that fails
@@ -612,7 +617,9 @@ impl<'a> PeerConnectionBuilder<'a> {
             builder: self.builder.peer_requirement(requirement),
         }
     }
+}
 
+impl PeerConnectionBuilder<'_> {
     /// Connects only to a service in the system domain, as
     /// [`connection::PeerConnectionBuilder::privileged`] does.
     ///
@@ -659,6 +666,7 @@ pub struct EndpointConnectionBuilder<'a> {
     builder: connection::EndpointConnectionBuilder<'a>,
 }
 
+#[cfg(feature = "macos-12")]
 impl<'a> EndpointConnectionBuilder<'a> {
     /// Requires the listener's process to meet `requirement`, as
     /// [`connection::EndpointConnectionBuilder::peer_requirement`] does. A message or reply that
@@ -675,7 +683,9 @@ impl<'a> EndpointConnectionBuilder<'a> {
             builder: self.builder.peer_requirement(requirement),
         }
     }
+}
 
+impl EndpointConnectionBuilder<'_> {
     /// Connects, as [`PeerConnection::connect_endpoint`] does.
     ///
     /// This corresponds to
@@ -709,6 +719,7 @@ pub struct ListenerBuilder<'a> {
     builder: connection::ListenerBuilder<'a>,
 }
 
+#[cfg(feature = "macos-12")]
 impl<'a> ListenerBuilder<'a> {
     /// Requires every client to meet `requirement`, as
     /// [`connection::ListenerBuilder::peer_requirement`] does. The listener never yields a client
@@ -723,7 +734,9 @@ impl<'a> ListenerBuilder<'a> {
             builder: self.builder.peer_requirement(requirement),
         }
     }
+}
 
+impl ListenerBuilder<'_> {
     /// Listens, as [`Listener::listen`] or [`Listener::anonymous`] does.
     ///
     /// This corresponds to

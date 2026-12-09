@@ -23,8 +23,10 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "macos-12")]
+use std::ffi::CString;
 use std::{
-    ffi::{CStr, CString},
+    ffi::CStr,
     fmt,
     hash::{Hash, Hasher},
     io,
@@ -34,7 +36,6 @@ use crate::{
     error::{Error, ErrorKind},
     low_level::{
         ClosedFlag, Connection, Event, InactiveConnection, InactiveListener, ListenerConnection,
-        PeerRequirement,
     },
     message::{Dictionary, Endpoint},
     rc::Retained,
@@ -111,7 +112,8 @@ impl PeerConnection {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    #[cfg_attr(feature = "macos-12", doc = "```no_run")]
+    #[cfg_attr(not(feature = "macos-12"), doc = "```ignore")]
     /// use xpc::connection::PeerConnection;
     ///
     /// let connection = PeerConnection::builder(c"com.example.echo")
@@ -128,19 +130,9 @@ impl PeerConnection {
         PeerConnectionBuilder {
             name: name.as_ref(),
             privileged: false,
+            #[cfg(feature = "macos-12")]
             requirement: None,
         }
-    }
-
-    pub(crate) fn start_requiring<F>(
-        inactive: InactiveConnection,
-        requirement: Option<PeerRequirement<'_>>,
-        handler: F,
-    ) -> io::Result<Self>
-    where
-        F: FnMut(&PeerConnection, Result<&Dictionary, Error>) + Send + 'static,
-    {
-        Ok(Self::start(inactive.require(requirement)?, handler))
     }
 
     /// Connects to the listener behind `endpoint`, calling `handler` on XPC's queue for each
@@ -170,7 +162,8 @@ impl PeerConnection {
     ///
     /// # Examples
     ///
-    /// ```
+    #[cfg_attr(feature = "macos-12", doc = "```")]
+    #[cfg_attr(not(feature = "macos-12"), doc = "```ignore")]
     /// use xpc::connection::{Listener, PeerConnection};
     ///
     /// let listener = Listener::anonymous(|_| {});
@@ -183,6 +176,7 @@ impl PeerConnection {
     pub fn endpoint_builder(endpoint: &Endpoint) -> EndpointConnectionBuilder<'_> {
         EndpointConnectionBuilder {
             endpoint,
+            #[cfg(feature = "macos-12")]
             requirement: None,
         }
     }
@@ -352,6 +346,7 @@ impl PeerConnection {
     ///
     /// This corresponds to
     /// [`xpc_connection_copy_invalidation_reason`](libxpc_sys::xpc_connection_copy_invalidation_reason).
+    #[cfg(feature = "macos-12")]
     #[doc(alias = "xpc_connection_copy_invalidation_reason")]
     #[must_use]
     #[inline]
@@ -661,7 +656,8 @@ impl Listener {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    #[cfg_attr(feature = "macos-14-4", doc = "```no_run")]
+    #[cfg_attr(not(feature = "macos-14-4"), doc = "```ignore")]
     /// use xpc::connection::{Listener, Requirement};
     ///
     /// // Only apps signed by this service's own team
@@ -680,6 +676,7 @@ impl Listener {
     {
         ListenerBuilder {
             name: Some(name.as_ref()),
+            #[cfg(feature = "macos-12")]
             requirement: None,
         }
     }
@@ -692,7 +689,8 @@ impl Listener {
     ///
     /// # Examples
     ///
-    /// ```
+    #[cfg_attr(feature = "macos-12", doc = "```")]
+    #[cfg_attr(not(feature = "macos-12"), doc = "```ignore")]
     /// use xpc::connection::Listener;
     ///
     /// let listener = Listener::anonymous_builder()
@@ -708,19 +706,9 @@ impl Listener {
     pub fn anonymous_builder() -> ListenerBuilder<'static> {
         ListenerBuilder {
             name: None,
+            #[cfg(feature = "macos-12")]
             requirement: None,
         }
-    }
-
-    pub(crate) fn start_requiring<F>(
-        inactive: InactiveListener,
-        requirement: Option<PeerRequirement<'_>>,
-        handler: F,
-    ) -> io::Result<Self>
-    where
-        F: FnMut(Result<IncomingConnection, Error>) + Send + 'static,
-    {
-        Ok(Self::start(inactive.require(requirement)?, handler))
     }
 
     /// Listens without a name, calling `handler` on XPC's queue for each connecting client or
@@ -803,6 +791,7 @@ impl Listener {
     ///
     /// This corresponds to
     /// [`xpc_connection_copy_invalidation_reason`](libxpc_sys::xpc_connection_copy_invalidation_reason).
+    #[cfg(feature = "macos-12")]
     #[doc(alias = "xpc_connection_copy_invalidation_reason")]
     #[must_use]
     #[inline]
@@ -942,9 +931,11 @@ fn peer<T>(conn: &Connection, credential: impl FnOnce(&Connection) -> T) -> Opti
 pub struct PeerConnectionBuilder<'a> {
     name: &'a CStr,
     privileged: bool,
+    #[cfg(feature = "macos-12")]
     requirement: Option<Requirement<'a>>,
 }
 
+#[cfg(feature = "macos-12")]
 impl<'a> PeerConnectionBuilder<'a> {
     /// Requires the service to meet `requirement`, such as a code-signing requirement or the team
     /// that signed it. [`Requirement`] lists the kinds, and a `&CStr` converts into a code-signing
@@ -965,7 +956,9 @@ impl<'a> PeerConnectionBuilder<'a> {
         self.requirement = Some(requirement.into());
         self
     }
+}
 
+impl PeerConnectionBuilder<'_> {
     /// Connects only to a service in the system domain, such as a launch daemon, so a user's own
     /// agent can't stand in for it.
     ///
@@ -1004,7 +997,9 @@ impl<'a> PeerConnectionBuilder<'a> {
         } else {
             InactiveConnection::mach_service(self.name)
         };
-        PeerConnection::start_requiring(inactive, self.requirement.map(|r| r.0), handler)
+        #[cfg(feature = "macos-12")]
+        let inactive = inactive.require(self.requirement.map(|r| r.0))?;
+        Ok(PeerConnection::start(inactive, handler))
     }
 }
 
@@ -1014,9 +1009,11 @@ impl<'a> PeerConnectionBuilder<'a> {
 #[must_use = "a builder does nothing until it connects"]
 pub struct EndpointConnectionBuilder<'a> {
     endpoint: &'a Endpoint,
+    #[cfg(feature = "macos-12")]
     requirement: Option<Requirement<'a>>,
 }
 
+#[cfg(feature = "macos-12")]
 impl<'a> EndpointConnectionBuilder<'a> {
     /// Requires the listener's process to meet `requirement`, as
     /// [`PeerConnectionBuilder::peer_requirement`] does for a service.
@@ -1029,7 +1026,9 @@ impl<'a> EndpointConnectionBuilder<'a> {
         self.requirement = Some(requirement.into());
         self
     }
+}
 
+impl EndpointConnectionBuilder<'_> {
     /// Connects, calling `handler` on XPC's queue for each message or error, as
     /// [`PeerConnection::connect_endpoint`] does.
     ///
@@ -1051,11 +1050,10 @@ impl<'a> EndpointConnectionBuilder<'a> {
     where
         F: FnMut(&PeerConnection, Result<&Dictionary, Error>) + Send + 'static,
     {
-        PeerConnection::start_requiring(
-            InactiveConnection::from_endpoint(self.endpoint),
-            self.requirement.map(|r| r.0),
-            handler,
-        )
+        let inactive = InactiveConnection::from_endpoint(self.endpoint);
+        #[cfg(feature = "macos-12")]
+        let inactive = inactive.require(self.requirement.map(|r| r.0))?;
+        Ok(PeerConnection::start(inactive, handler))
     }
 }
 
@@ -1066,9 +1064,11 @@ impl<'a> EndpointConnectionBuilder<'a> {
 pub struct ListenerBuilder<'a> {
     /// The Mach service name, or `None` for an anonymous listener.
     name: Option<&'a CStr>,
+    #[cfg(feature = "macos-12")]
     requirement: Option<Requirement<'a>>,
 }
 
+#[cfg(feature = "macos-12")]
 impl<'a> ListenerBuilder<'a> {
     /// Requires every client to meet `requirement`. [`Requirement`] lists the kinds, and a
     /// `&CStr` converts into a code-signing requirement.
@@ -1087,7 +1087,9 @@ impl<'a> ListenerBuilder<'a> {
         self.requirement = Some(requirement.into());
         self
     }
+}
 
+impl ListenerBuilder<'_> {
     /// Listens, calling `handler` on XPC's queue for each connecting client or error, as
     /// [`Listener::listen`] or [`Listener::anonymous`] does.
     ///
@@ -1112,20 +1114,26 @@ impl<'a> ListenerBuilder<'a> {
     where
         F: FnMut(Result<IncomingConnection, Error>) + Send + 'static,
     {
-        Listener::start_requiring(self.create(), self.requirement.map(|r| r.0), handler)
+        Ok(Listener::start(self.inactive()?, handler))
     }
 
-    /// Returns the listener unactivated, because the stream layer activates it with a handler that
-    /// can suspend it, which [`listen`](Self::listen) doesn't allow.
-    #[cfg(feature = "stream")]
-    pub(crate) fn inactive(self) -> io::Result<InactiveListener> {
-        self.create().require(self.requirement.map(|r| r.0))
-    }
-
+    /// Returns the listener unactivated, with its requirement set. The stream layer activates it
+    /// with a handler that can suspend it, which [`listen`](Self::listen) doesn't allow.
+    #[cfg_attr(
+        not(feature = "macos-12"),
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "only setting a requirement can fail"
+        )
+    )]
     #[inline]
-    fn create(self) -> InactiveListener {
-        self.name
-            .map_or_else(InactiveListener::anonymous, InactiveListener::mach_service)
+    pub(crate) fn inactive(self) -> io::Result<InactiveListener> {
+        let inactive = self
+            .name
+            .map_or_else(InactiveListener::anonymous, InactiveListener::mach_service);
+        #[cfg(feature = "macos-12")]
+        let inactive = inactive.require(self.requirement.map(|r| r.0))?;
+        Ok(inactive)
     }
 }
 
@@ -1204,10 +1212,16 @@ impl Listener {
     }
 }
 
+#[cfg(feature = "macos-14-4")]
+mod entitlement;
+#[cfg(feature = "macos-12")]
 mod requirement;
 #[cfg(feature = "stream")]
 pub mod stream;
 
-pub use requirement::{EntitlementValue, Requirement};
+#[cfg(feature = "macos-14-4")]
+pub use entitlement::EntitlementValue;
+#[cfg(feature = "macos-12")]
+pub use requirement::Requirement;
 #[cfg(test)]
 mod tests;
