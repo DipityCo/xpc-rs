@@ -3,6 +3,11 @@
 targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 all-features = true
 
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2026-0441", reason = "pin-utils comes only through futures-util, a test dependency, and has no maintained release to move to" },
+]
+
 [licenses]
 allow = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "MPL-2.0", "Unicode-3.0"]
 # Each lockfile uses only some of the allowed licenses
