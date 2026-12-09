@@ -26,6 +26,10 @@ env:
   RUSTFLAGS: -D warnings -C link-arg=-Wl,-adhoc_codesign
   RUSTDOCFLAGS: -C link-arg=-Wl,-adhoc_codesign
 
+# Actions are pinned to commits, because a tag can move. dtolnay/rust-toolchain publishes no
+# releases, so it's pinned to its stable branch, which installs stable unless a job names another
+# toolchain.
+
 jobs:
   # The full matrix runs in the merge queue, on the weekly run and on PRs labelled `full-ci`. Other
   # PR and master runs test macOS 26 on stable only.
@@ -51,11 +55,11 @@ jobs:
         rust: ${{ fromJSON(needs.plan.outputs.full == 'true' && '["1.90", "stable"]' || '["stable"]') }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
         with:
           toolchain: ${{ matrix.rust }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace
       - run: cargo test --workspace --all-features
       - run: cargo test -p xpc --no-default-features
@@ -66,12 +70,12 @@ jobs:
     env:
       RUSTFLAGS: -D warnings
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
         with:
           components: clippy, rustfmt
           targets: aarch64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             .
@@ -197,12 +201,12 @@ jobs:
   coverage:
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
         with:
           components: llvm-tools-preview
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-llvm-cov
       - run: >-
@@ -246,21 +250,21 @@ jobs:
       RUSTFLAGS: -Zsanitizer=${{ matrix.sanitizer }}
       CARGO_TARGET_DIR: target-${{ matrix.sanitizer }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: echo "RUSTUP_VERSION=$(rustup --version 2>/dev/null)" >> "$GITHUB_ENV"
       # Build-std compiles std from the toolchain's sources, which Cargo rebuilds whenever they're
       # newer than the build. So the toolchain is cached with the target dir, and restored before
       # the install, which then finds it current and leaves its files alone. rust-cache prunes the
       # workspace's `target` before saving, even with `cache-targets` off, so the build goes to
       # its own directory.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-targets: false
           cache-directories: |
             ~/.rustup/toolchains/stable-${{ matrix.target }}
             ~/.rustup/update-hashes/stable-${{ matrix.target }}
             target-${{ matrix.sanitizer }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
         with:
           components: rust-src
       - run: cargo test --target ${{ matrix.target }} -p xpc --lib --all-features
@@ -270,11 +274,12 @@ jobs:
   docs-rs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
         with:
+          toolchain: nightly
           targets: aarch64-apple-darwin, x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: >-
           cargo doc --workspace --no-deps --all-features
           --target aarch64-apple-darwin --target x86_64-apple-darwin
@@ -287,9 +292,9 @@ jobs:
     if: needs.plan.outputs.full == 'true'
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: crates/libxpc-sys/generate
 
