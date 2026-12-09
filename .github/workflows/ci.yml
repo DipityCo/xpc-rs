@@ -95,6 +95,21 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+  # Checks every lockfile's licenses, duplicate versions and sources against `deny.toml`
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-deny@0.22.3
+      - run: cargo deny --manifest-path Cargo.toml check licenses bans sources
+      - run: cargo deny --manifest-path examples/counter/Cargo.toml check licenses bans sources
+      - run: >-
+          cargo deny --manifest-path crates/libxpc-sys/generate/Cargo.toml check
+          licenses bans sources
+
   coverage:
     runs-on: macos-26
     steps:
@@ -215,7 +230,7 @@ jobs:
   # The one required check. It passes when every job passed or was skipped for this run.
   ci:
     if: always()
-    needs: [plan, test, lint, coverage, sanitizer, docs-rs, bindings]
+    needs: [plan, test, lint, deny, coverage, sanitizer, docs-rs, bindings]
     runs-on: ubuntu-latest
     steps:
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
