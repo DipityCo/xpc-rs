@@ -172,6 +172,28 @@ jobs:
           echo "::error::This PR breaks the API. Mark it in the title, as in \`feat!: ...\`."
           exit 1
 
+  # Builds the crates with each direct dependency at the oldest version their manifests allow, for
+  # every feature combination. Test dependencies are left out, since dependents never build them.
+  # A floor goes stale only when code starts using a newer API, so full runs catch it in time.
+  minimal-versions:
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-hack@0.6.47,cargo-minimal-versions@0.1.40
+      - run: >-
+          cargo minimal-versions check --direct --workspace --feature-powerset
+          --target aarch64-apple-darwin
+
   coverage:
     runs-on: macos-26
     steps:
@@ -292,7 +314,18 @@ jobs:
   # The one required check. It passes when every job passed or was skipped for this run.
   ci:
     if: always()
-    needs: [plan, test, lint, deny, advisories, semver, coverage, sanitizer, docs-rs, bindings]
+    needs:
+      - plan
+      - test
+      - lint
+      - deny
+      - advisories
+      - semver
+      - minimal-versions
+      - coverage
+      - sanitizer
+      - docs-rs
+      - bindings
     runs-on: ubuntu-latest
     steps:
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
