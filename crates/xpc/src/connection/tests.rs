@@ -175,7 +175,7 @@ fn request_and_reply() {
     });
     let reply = reply_rx.recv_timeout(TIMEOUT).unwrap().unwrap();
     assert_eq!(echoed_hello(&reply), Some(b"hi".to_vec()));
-    assert_eq!(reply.get_bool(c"again"), Some(false));
+    assert_eq!(reply.get_as::<bool>(c"again"), Some(false));
 
     let reply = client.send_message_with_reply_sync(message()).unwrap();
     assert_eq!(echoed_hello(&reply), Some(b"hi".to_vec()));
@@ -355,7 +355,7 @@ fn a_reply_extends_from_an_iterator() {
     let client = PeerConnection::start(listener.connect(), |_, _| {});
     let reply = client.send_message_with_reply_sync(message()).unwrap();
     assert_eq!(
-        (reply.get_int64(c"a"), reply.get_int64(c"b")),
+        (reply.get_as::<i64>(c"a"), reply.get_as::<i64>(c"b")),
         (Some(1), Some(2))
     );
 }
@@ -387,7 +387,7 @@ fn handlers_keep_state_without_a_lock() {
         let tx = tx.clone();
         PeerConnection::start(listener.connect(), move |_, message| {
             if let Ok(reply) = message {
-                let _ = tx.send((reply.get_int64(c"client"), reply.get_int64(c"seen")));
+                let _ = tx.send((reply.get_as::<i64>(c"client"), reply.get_as::<i64>(c"seen")));
             }
         })
     };

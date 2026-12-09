@@ -205,7 +205,7 @@
 //! # fn main() -> Result<(), xpc::message::serde::Error> {
 //! let request = Resize { width: 800, height: 600, label: None };
 //! let message = to_dictionary(&request)?;
-//! assert_eq!(message.get_uint64(c"width"), Some(800));
+//! assert_eq!(message.get_as::<u64>(c"width"), Some(800));
 //! assert!(!message.contains_key(c"label"));
 //!
 //! let received: Resize = from_dictionary(&message)?;

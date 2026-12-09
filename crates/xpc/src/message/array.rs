@@ -1,14 +1,11 @@
 use std::{convert::Infallible, ffi::CStr, iter::FusedIterator, ops::Range, ptr};
 
-use libxpc_sys::{
-    xpc_array_create, xpc_array_get_count, xpc_array_get_string, xpc_array_get_uuid,
-    xpc_array_get_value,
-};
+use libxpc_sys::{xpc_array_create, xpc_array_get_count, xpc_array_get_value};
 
 use crate::{
     message::{
-        Bool, Data, Date, Dictionary, Double, Endpoint, Fd, InsertError, Int64, String, ToValue,
-        Uint64, Uuid, ValueRef, convert::Slot,
+        Date, Dictionary, Endpoint, Fd, FromValue, GetError, InsertError, ToValue, Uuid, ValueRef,
+        convert::{self, Slot},
     },
     object::Object,
     rc::{Retained, xpc_object},
@@ -28,7 +25,7 @@ xpc_object! {
     ///     .build();
     ///
     /// assert_eq!(names.len(), 2);
-    /// assert_eq!(names.get_string(1), Some(c"second"));
+    /// assert_eq!(names.get_as(1), Some(c"second"));
     /// assert!(names.get(2).is_none());
     /// ```
     #[doc(alias = "XPC_TYPE_ARRAY")]
@@ -42,18 +39,17 @@ pub struct ArrayBuilder {
     array: Retained<Array>,
 }
 
-macro_rules! typed_getters {
-    ($($name:ident -> $value:ty = $ty:ident::$read:ident, $c:literal;)*) => {
+macro_rules! deprecated_getters {
+    ($($name:ident -> $value:ty;)*) => {
         $(
             #[doc = concat!(
-                "Returns the `", stringify!($value), "` at `index`, or `None` if `index` is out of range or the value is another type.\n\n",
-                "[`", $c, "`](libxpc_sys::", $c, ") returns a default value in both cases."
+                "Returns the `", stringify!($value), "` at `index`, or `None` if `index` is out of range or the value is another type."
             )]
-            #[doc(alias = $c)]
+            #[deprecated(note = "use `get_as`")]
             #[must_use]
             #[inline]
             pub fn $name(&self, index: usize) -> Option<$value> {
-                self.get_object(index)?.downcast_ref::<$ty>().map($ty::$read)
+                self.get_as(index)
             }
         )*
     };
@@ -108,109 +104,98 @@ impl Array {
         unsafe { Object::from_ptr(xpc_array_get_value(self.as_ptr(), index)) }
     }
 
-    typed_getters! {
-        get_bool -> bool = Bool::value, "xpc_array_get_bool";
-        get_int64 -> i64 = Int64::value, "xpc_array_get_int64";
-        get_uint64 -> u64 = Uint64::value, "xpc_array_get_uint64";
-        get_double -> f64 = Double::value, "xpc_array_get_double";
+    /// Returns the value at `index` as a `T`, or `None` if `index` is out of range or the value is
+    /// another XPC type.
+    ///
+    /// [`FromValue`] lists the types `T` can be and the XPC type each reads. A value read as a Rust
+    /// string can fail, so it needs [`try_get_as`](Self::try_get_as) instead. An array
+    /// [`Null`](super::Null) reads as `&Null`, not as the type that was pushed.
+    ///
+    /// ```
+    /// use xpc::message::{Array, Null};
+    ///
+    /// let offsets = Array::builder().push(None::<u64>).push(4096_u64).build();
+    ///
+    /// assert_eq!(offsets.get_as::<u64>(0), None);
+    /// assert!(offsets.get_as::<&Null>(0).is_some());
+    /// assert_eq!(offsets.get_as(1), Some(4096_u64));
+    /// assert_eq!(offsets.get_as::<u64>(2), None);
+    /// ```
+    #[doc(
+        alias = "xpc_array_get_bool",
+        alias = "xpc_array_get_int64",
+        alias = "xpc_array_get_uint64",
+        alias = "xpc_array_get_double",
+        alias = "xpc_array_get_date",
+        alias = "xpc_array_get_string",
+        alias = "xpc_array_get_data",
+        alias = "xpc_array_get_uuid",
+        alias = "xpc_array_get_dictionary",
+        alias = "xpc_array_get_array",
+        alias = "xpc_array_dup_fd"
+    )]
+    #[must_use]
+    #[inline]
+    pub fn get_as<'a, T: FromValue<'a, Error = Infallible>>(&'a self, index: usize) -> Option<T> {
+        convert::read(self.get_object(index))
+    }
+
+    /// Returns the value at `index` as a `T` like [`get_as`](Self::get_as), or fails if a value
+    /// read as a Rust string isn't UTF-8.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GetError::Value`] if a value read as a Rust string isn't UTF-8.
+    #[inline]
+    pub fn try_get_as<'a, T: FromValue<'a>>(&'a self, index: usize) -> Result<Option<T>, GetError> {
+        convert::try_read(self.get_object(index))
+    }
+
+    deprecated_getters! {
+        get_bool -> bool;
+        get_int64 -> i64;
+        get_uint64 -> u64;
+        get_double -> f64;
+        get_data -> &[u8];
+        get_dictionary -> &Dictionary;
+        get_array -> &Array;
+        get_endpoint -> &Endpoint;
     }
 
     /// Returns the date at `index` in nanoseconds since the Unix epoch, or `None` if `index` is out
     /// of range or the value is another type.
-    ///
-    /// [`xpc_array_get_date`](libxpc_sys::xpc_array_get_date) returns 0 in both cases.
-    #[doc(alias = "xpc_array_get_date")]
+    #[deprecated(note = "use `get_as::<&Date>(index).map(Date::unix_nanos)`")]
     #[must_use]
     #[inline]
     pub fn get_date(&self, index: usize) -> Option<i64> {
-        self.get_object(index)?
-            .downcast_ref::<Date>()
-            .map(Date::unix_nanos)
+        self.get_as(index).map(Date::unix_nanos)
     }
 
     /// Returns the string at `index`, or `None` if `index` is out of range or the value is another
     /// type.
-    ///
-    /// This corresponds to [`xpc_array_get_string`](libxpc_sys::xpc_array_get_string).
-    #[doc(alias = "xpc_array_get_string")]
+    #[deprecated(note = "use `get_as::<&CStr>`, or `try_get_as::<&str>` for UTF-8")]
     #[must_use]
     #[inline]
     pub fn get_string(&self, index: usize) -> Option<&CStr> {
-        if index >= self.len() {
-            return None;
-        }
-        // SAFETY: `index` is in range
-        let ptr = unsafe { xpc_array_get_string(self.as_ptr(), index) };
-        // SAFETY: A non-null result is a C string the array owns while `self` is borrowed
-        (!ptr.is_null()).then(|| unsafe { String::ptr_to_c_str(ptr) })
-    }
-
-    /// Returns the bytes at `index`, or `None` if `index` is out of range or the value is another
-    /// type.
-    ///
-    /// [`xpc_array_get_data`](libxpc_sys::xpc_array_get_data) returns null in both cases, and can
-    /// also return null for empty data.
-    #[doc(alias = "xpc_array_get_data")]
-    #[must_use]
-    #[inline]
-    pub fn get_data(&self, index: usize) -> Option<&[u8]> {
-        self.get_object(index)?
-            .downcast_ref::<Data>()
-            .map(Data::as_slice)
+        self.get_as(index)
     }
 
     /// Returns the UUID at `index`, or `None` if `index` is out of range or the value is another
     /// type.
-    ///
-    /// This corresponds to [`xpc_array_get_uuid`](libxpc_sys::xpc_array_get_uuid).
-    #[doc(alias = "xpc_array_get_uuid")]
+    #[deprecated(note = "use `get_as::<&Uuid>(index).map(Uuid::as_bytes)`")]
     #[must_use]
     #[inline]
     pub fn get_uuid(&self, index: usize) -> Option<&[u8; 16]> {
-        if index >= self.len() {
-            return None;
-        }
-        // SAFETY: `index` is in range
-        let ptr = unsafe { xpc_array_get_uuid(self.as_ptr(), index) };
-        // SAFETY: A non-null result is 16 bytes the array owns while `self` is borrowed
-        (!ptr.is_null()).then(|| unsafe { &*ptr.cast() })
-    }
-
-    /// Returns the dictionary at `index`, or `None` if `index` is out of range or the value is
-    /// another type.
-    #[doc(alias = "xpc_array_get_dictionary")]
-    #[must_use]
-    #[inline]
-    pub fn get_dictionary(&self, index: usize) -> Option<&Dictionary> {
-        self.get_object(index)?.downcast_ref()
-    }
-
-    /// Returns the array at `index`, or `None` if `index` is out of range or the value is another
-    /// type.
-    #[doc(alias = "xpc_array_get_array")]
-    #[must_use]
-    #[inline]
-    pub fn get_array(&self, index: usize) -> Option<&Array> {
-        self.get_object(index)?.downcast_ref()
+        self.get_as(index).map(Uuid::as_bytes)
     }
 
     /// Returns the file descriptor at `index`, or `None` if `index` is out of range or the value is
-    /// another type. [`Fd::dup`] gives the process its own copy.
-    #[doc(alias = "xpc_array_dup_fd")]
+    /// another type.
+    #[deprecated(note = "use `get_as::<&Fd>`")]
     #[must_use]
     #[inline]
     pub fn get_fd(&self, index: usize) -> Option<&Fd> {
-        self.get_object(index)?.downcast_ref()
-    }
-
-    /// Returns the endpoint at `index`, or `None` if `index` is out of range or the value is
-    /// another type.
-    /// [`PeerConnection::connect_endpoint`](crate::connection::PeerConnection::connect_endpoint)
-    /// connects through it.
-    #[must_use]
-    #[inline]
-    pub fn get_endpoint(&self, index: usize) -> Option<&Endpoint> {
-        self.get_object(index)?.downcast_ref()
+        self.get_as(index)
     }
 
     /// Returns the number of values.
@@ -437,7 +422,7 @@ impl<V: ToValue<Error = Infallible>> Extend<V> for ArrayBuilder {
 ///
 /// let names = [c"a", c"b"].map(String::new);
 /// let array = names.iter().collect::<ArrayBuilder>().build();
-/// assert_eq!(array.get_string(1), Some(c"b"));
+/// assert_eq!(array.get_as(1), Some(c"b"));
 /// ```
 ///
 /// # Panics

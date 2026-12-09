@@ -8,9 +8,9 @@
 //!     .insert(c"width", 800)
 //!     .build();
 //!
-//! assert_eq!(message.get_string(c"command"), Some(c"resize"));
-//! assert_eq!(message.get_int64(c"width"), Some(800));
-//! assert_eq!(message.get_int64(c"height"), None);
+//! assert_eq!(message.get_as(c"command"), Some(c"resize"));
+//! assert_eq!(message.get_as::<i64>(c"width"), Some(800));
+//! assert_eq!(message.get_as::<i64>(c"height"), None);
 //! assert!(matches!(message.get(c"width"), Some(ValueRef::Int64(w)) if w.value() == 800));
 //! ```
 //!
@@ -20,6 +20,14 @@
 //! each value's type picks its XPC type, as [`ToValue`] lists. An integer literal is an `i32`, so
 //! it stores an [`Int64`]. An unsigned value needs `5_u64` or a typed variable.
 //!
+//! # Reading messages
+//!
+//! [`get_as`](Dictionary::get_as) reads an entry as the Rust type the caller asks for, as
+//! [`FromValue`] lists. It returns `None` when the entry is missing or holds another XPC type. It
+//! never converts, so an [`Int64`] doesn't read as a `u64`. A comparison or an annotation usually
+//! decides the type, and otherwise a turbofish such as `get_as::<u64>` names it.
+//! [`Array::get_as`] and [`ValueRef::get_as`] read an element the same way.
+//!
 //! # Strings and keys
 //!
 //! libxpc takes keys and strings only as C strings. A `c"…"` literal or another
@@ -28,10 +36,13 @@
 //! [`try_push`](ArrayBuilder::try_push), which fail with an [`InsertError`] rather than truncate.
 //! libxpc copies every string it's given, so the text can drop as soon as the call returns.
 //!
-//! ```
-//! use xpc::message::{Dictionary, InsertError};
+//! A Rust string key can hold a nul, and a value read as a Rust string might not be UTF-8, so both
+//! go through [`try_get_as`](Dictionary::try_get_as), which fails with a [`GetError`].
 //!
-//! # fn main() -> Result<(), InsertError> {
+//! ```
+//! use xpc::message::Dictionary;
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let worker = 7;
 //! let tool: Option<&str> = None;
 //! let message = Dictionary::builder()
@@ -40,8 +51,9 @@
 //!     .try_insert(c"tool", tool)?
 //!     .build();
 //!
-//! assert_eq!(message.get_string(c"name"), Some(c"worker-7"));
-//! assert_eq!(message.get_bool(c"worker-7-ready"), Some(true));
+//! let name: Option<&str> = message.try_get_as(c"name")?;
+//! assert_eq!(name, Some("worker-7"));
+//! assert_eq!(message.try_get_as("worker-7-ready")?, Some(true));
 //! assert!(!message.contains_key(c"tool"));
 //! # Ok(())
 //! # }
@@ -85,7 +97,7 @@ mod string;
 mod uuid;
 
 pub use array::{Array, ArrayBuilder, ArrayIter};
-pub use convert::{InsertError, Key, NulInKey, NulInValue, ToValue};
+pub use convert::{FromValue, GetError, InsertError, Key, NulInKey, NulInValue, ToValue};
 pub use data::Data;
 pub use date::Date;
 pub(crate) use dictionary::lock_received;
@@ -96,7 +108,10 @@ pub use scalar::{Bool, Double, Int64, Null, Uint64};
 pub use string::String;
 pub use uuid::Uuid;
 
-use std::hash::{Hash, Hasher};
+use std::{
+    convert::Infallible,
+    hash::{Hash, Hasher},
+};
 
 use crate::{
     object::{self, Object, Ty},
@@ -314,6 +329,56 @@ impl PartialEq for ValueRef<'_> {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
         object::equal(self.as_object(), other.as_object())
+    }
+}
+
+impl<'a> ValueRef<'a> {
+    /// Returns the value as a `T`, or `None` if it's another XPC type. It reads a value already in
+    /// hand, such as an element during iteration, as [`Dictionary::get_as`] reads an entry.
+    ///
+    /// [`FromValue`] lists the types `T` can be and the XPC type each reads. A Rust string can
+    /// fail, so it needs [`try_get_as`](Self::try_get_as) instead.
+    ///
+    /// ```
+    /// use xpc::message::{Array, ValueRef};
+    ///
+    /// let array = Array::builder().push(8_u64).push(-1).push(9_u64).build();
+    ///
+    /// let all: Option<Vec<u64>> = array.iter().map(ValueRef::get_as).collect();
+    /// assert_eq!(all, None);
+    /// let unsigned: Vec<u64> = array.iter().filter_map(ValueRef::get_as).collect();
+    /// assert_eq!(unsigned, [8, 9]);
+    /// ```
+    #[must_use]
+    #[inline]
+    pub fn get_as<T: FromValue<'a, Error = Infallible>>(self) -> Option<T> {
+        convert::read(Some(self.as_object()))
+    }
+
+    /// Returns the value as a `T` like [`get_as`](Self::get_as), or fails if a value read as a
+    /// Rust string isn't UTF-8.
+    ///
+    /// ```
+    /// use xpc::message::{Array, GetError, ValueRef};
+    ///
+    /// # fn main() -> Result<(), GetError> {
+    /// let names = Array::builder().push(c"ada").push(c"grace").build();
+    ///
+    /// let names = names
+    ///     .iter()
+    ///     .map(ValueRef::try_get_as::<&str>)
+    ///     .collect::<Result<Vec<_>, _>>()?;
+    /// assert_eq!(names, [Some("ada"), Some("grace")]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GetError::Value`] if a value read as a Rust string isn't UTF-8.
+    #[inline]
+    pub fn try_get_as<T: FromValue<'a>>(self) -> Result<Option<T>, GetError> {
+        convert::try_read(Some(self.as_object()))
     }
 }
 

@@ -84,7 +84,7 @@ impl PeerConnection {
     ///
     /// if let Ok(reply) = connection.send_message_with_reply_sync(&request) {
     ///     if let Some(ValueRef::Dictionary(echo)) = reply.get(c"echo") {
-    ///         assert_eq!(echo.get_string(c"hello"), Some(c"hi"));
+    ///         assert_eq!(echo.get_as(c"hello"), Some(c"hi"));
     ///     }
     /// }
     /// ```
@@ -747,7 +747,7 @@ impl Listener {
     ///
     /// let (tx, rx) = std::sync::mpsc::channel();
     /// let client = PeerConnection::connect_endpoint(&listener.endpoint(), move |_, message| {
-    ///     let _ = tx.send(message.map(|echo| echo.get_int64(c"n")));
+    ///     let _ = tx.send(message.map(|echo| echo.get_as::<i64>(c"n")));
     /// });
     /// client.send_message(xpc::message::Dictionary::builder().insert(c"n", 7).build());
     /// assert_eq!(rx.recv().unwrap()?, Some(7));

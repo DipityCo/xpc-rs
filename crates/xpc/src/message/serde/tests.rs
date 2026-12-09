@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    ffi::CString,
+    ffi::{CStr, CString},
     fs::File,
     marker::PhantomData,
     os::fd::AsFd,
@@ -175,62 +175,69 @@ fn every_mapping_round_trips() {
     let value = everything();
     let dict = to_dictionary(&value).unwrap();
 
-    assert_eq!(dict.get_bool(c"bool"), Some(true));
-    assert_eq!(dict.get_int64(c"i8"), Some(-8));
-    assert_eq!(dict.get_int64(c"i16"), Some(-16));
-    assert_eq!(dict.get_int64(c"i32"), Some(-32));
-    assert_eq!(dict.get_int64(c"i64"), Some(i64::MIN));
-    assert_eq!(dict.get_int64(c"i128"), Some(-128));
-    assert_eq!(dict.get_uint64(c"u8"), Some(8));
-    assert_eq!(dict.get_uint64(c"u16"), Some(16));
-    assert_eq!(dict.get_uint64(c"u32"), Some(32));
-    assert_eq!(dict.get_uint64(c"u64"), Some(u64::MAX));
-    assert_eq!(dict.get_uint64(c"u128"), Some(128));
-    assert_eq!(dict.get_double(c"f32"), Some(1.5));
-    assert_eq!(dict.get_double(c"f64"), Some(-2.25));
-    assert_eq!(dict.get_string(c"char"), Some(c"é"));
-    assert_eq!(dict.get_string(c"string"), Some(c"text"));
-    assert_eq!(dict.get_data(c"bytes"), Some(&[0, 1, 255][..]));
+    assert_eq!(dict.get_as::<bool>(c"bool"), Some(true));
+    assert_eq!(dict.get_as::<i64>(c"i8"), Some(-8));
+    assert_eq!(dict.get_as::<i64>(c"i16"), Some(-16));
+    assert_eq!(dict.get_as::<i64>(c"i32"), Some(-32));
+    assert_eq!(dict.get_as::<i64>(c"i64"), Some(i64::MIN));
+    assert_eq!(dict.get_as::<i64>(c"i128"), Some(-128));
+    assert_eq!(dict.get_as::<u64>(c"u8"), Some(8));
+    assert_eq!(dict.get_as::<u64>(c"u16"), Some(16));
+    assert_eq!(dict.get_as::<u64>(c"u32"), Some(32));
+    assert_eq!(dict.get_as::<u64>(c"u64"), Some(u64::MAX));
+    assert_eq!(dict.get_as::<u64>(c"u128"), Some(128));
+    assert_eq!(dict.get_as::<f64>(c"f32"), Some(1.5));
+    assert_eq!(dict.get_as::<f64>(c"f64"), Some(-2.25));
+    assert_eq!(dict.get_as::<&CStr>(c"char"), Some(c"é"));
+    assert_eq!(dict.get_as::<&CStr>(c"string"), Some(c"text"));
+    assert_eq!(dict.get_as::<&[u8]>(c"bytes"), Some(&[0, 1, 255][..]));
     assert!(matches!(dict.get(c"unit"), Some(ValueRef::Null(_))));
     assert!(matches!(dict.get(c"unit_struct"), Some(ValueRef::Null(_))));
-    assert_eq!(dict.get_uint64(c"newtype"), Some(7));
-    assert_eq!(dict.get_uint64(c"some"), Some(3));
+    assert_eq!(dict.get_as::<u64>(c"newtype"), Some(7));
+    assert_eq!(dict.get_as::<u64>(c"some"), Some(3));
     assert!(!dict.contains_key(c"none"));
 
-    let seq = dict.get_array(c"seq").unwrap();
+    let seq = dict.get_as::<&Array>(c"seq").unwrap();
     assert_eq!(seq.len(), 2);
-    assert_eq!(seq.get_uint64(0), Some(1));
+    assert_eq!(seq.get_as::<u64>(0), Some(1));
     assert!(matches!(seq.get(1), Some(ValueRef::Null(_))));
-    let tuple = dict.get_array(c"tuple").unwrap();
-    assert_eq!(tuple.get_uint64(0), Some(4));
-    assert_eq!(tuple.get_string(1), Some(c"four"));
-    let tuple_struct = dict.get_array(c"tuple_struct").unwrap();
-    assert_eq!(tuple_struct.get_int64(0), Some(-5));
-    let map = dict.get_dictionary(c"map").unwrap();
-    assert_eq!(map.get_int64(c"b"), Some(2));
+    let tuple = dict.get_as::<&Array>(c"tuple").unwrap();
+    assert_eq!(tuple.get_as::<u64>(0), Some(4));
+    assert_eq!(tuple.get_as::<&CStr>(1), Some(c"four"));
+    let tuple_struct = dict.get_as::<&Array>(c"tuple_struct").unwrap();
+    assert_eq!(tuple_struct.get_as::<i64>(0), Some(-5));
+    let map = dict.get_as::<&Dictionary>(c"map").unwrap();
+    assert_eq!(map.get_as::<i64>(c"b"), Some(2));
     assert_eq!(
-        dict.get_dictionary(c"char_keys").unwrap().get_bool(c"x"),
+        dict.get_as::<&Dictionary>(c"char_keys")
+            .unwrap()
+            .get_as::<bool>(c"x"),
         Some(true)
     );
     assert_eq!(
-        dict.get_dictionary(c"nested").unwrap().get_string(c"name"),
+        dict.get_as::<&Dictionary>(c"nested")
+            .unwrap()
+            .get_as::<&CStr>(c"name"),
         Some(c"inner")
     );
 
-    let shapes = dict.get_array(c"shapes").unwrap();
-    assert_eq!(shapes.get_string(0), Some(c"Empty"));
-    let circle = shapes.get_dictionary(1).unwrap();
+    let shapes = dict.get_as::<&Array>(c"shapes").unwrap();
+    assert_eq!(shapes.get_as::<&CStr>(0), Some(c"Empty"));
+    let circle = shapes.get_as::<&Dictionary>(1).unwrap();
     assert_eq!(circle.len(), 1);
-    assert_eq!(circle.get_double(c"Circle"), Some(1.0));
+    assert_eq!(circle.get_as::<f64>(c"Circle"), Some(1.0));
     let line = shapes
-        .get_dictionary(2)
+        .get_as::<&Dictionary>(2)
         .unwrap()
-        .get_array(c"Line")
+        .get_as::<&Array>(c"Line")
         .unwrap();
-    assert_eq!(line.get_int64(1), Some(2));
-    let rect = shapes.get_dictionary(3).unwrap().get_dictionary(c"Rect");
-    assert_eq!(rect.unwrap().get_uint64(c"h"), Some(4));
-    let none = shapes.get_dictionary(4).unwrap();
+    assert_eq!(line.get_as::<i64>(1), Some(2));
+    let rect = shapes
+        .get_as::<&Dictionary>(3)
+        .unwrap()
+        .get_as::<&Dictionary>(c"Rect");
+    assert_eq!(rect.unwrap().get_as::<u64>(c"h"), Some(4));
+    let none = shapes.get_as::<&Dictionary>(4).unwrap();
     assert!(matches!(none.get(c"Maybe"), Some(ValueRef::Null(_))));
 
     assert_eq!(from_dictionary::<Everything>(&dict).unwrap(), value);
@@ -241,7 +248,7 @@ fn none_is_left_out_of_struct_fields_and_null_elsewhere() {
     let map = HashMap::from([("a".to_owned(), None), ("b".to_owned(), Some(1))]);
     let dict = to_dictionary(&map).unwrap();
     assert!(matches!(dict.get(c"a"), Some(ValueRef::Null(_))));
-    assert_eq!(dict.get_int64(c"b"), Some(1));
+    assert_eq!(dict.get_as::<i64>(c"b"), Some(1));
     assert_eq!(
         from_dictionary::<HashMap<std::string::String, Option<i32>>>(&dict).unwrap(),
         map
@@ -251,9 +258,9 @@ fn none_is_left_out_of_struct_fields_and_null_elsewhere() {
         v: (None::<u8>, Some(Some(2))),
     })
     .unwrap();
-    let array = dict.get_array(c"v").unwrap();
+    let array = dict.get_as::<&Array>(c"v").unwrap();
     assert!(matches!(array.get(0), Some(ValueRef::Null(_))));
-    assert_eq!(array.get_int64(1), Some(2));
+    assert_eq!(array.get_as::<i64>(1), Some(2));
 
     let dict = to_dictionary(&V {
         v: Some(None::<u8>),
@@ -317,7 +324,7 @@ fn wide_integers_must_fit_in_64_bits() {
         v: i128::from(i64::MIN),
     })
     .unwrap();
-    assert_eq!(fits.get_int64(c"v"), Some(i64::MIN));
+    assert_eq!(fits.get_as::<i64>(c"v"), Some(i64::MIN));
     assert_eq!(
         write_err(i128::from(i64::MAX) + 1),
         "v: 9223372036854775808 doesn't fit in an XPC int64"
@@ -330,7 +337,7 @@ fn wide_integers_must_fit_in_64_bits() {
         v: u128::from(u64::MAX),
     })
     .unwrap();
-    assert_eq!(fits.get_uint64(c"v"), Some(u64::MAX));
+    assert_eq!(fits.get_as::<u64>(c"v"), Some(u64::MAX));
 }
 
 #[derive(Serialize)]
@@ -373,11 +380,14 @@ fn strings_and_keys_reject_nuls() {
     for len in [63, 64, 100] {
         let text = "x".repeat(len);
         let dict = to_dictionary(&V { v: &text }).unwrap();
-        assert_eq!(dict.get_string(c"v").unwrap().to_bytes(), text.as_bytes());
+        assert_eq!(
+            dict.get_as::<&CStr>(c"v").unwrap().to_bytes(),
+            text.as_bytes()
+        );
     }
     let dict = to_dictionary(&LongKey { v: 1 }).unwrap();
     assert_eq!(
-        dict.get_uint64(c"a_key_that_is_longer_than_sixty_four_bytes_so_it_needs_a_heap_copy_x"),
+        dict.get_as::<u64>(c"a_key_that_is_longer_than_sixty_four_bytes_so_it_needs_a_heap_copy_x"),
         Some(1)
     );
 }
@@ -419,11 +429,11 @@ fn the_top_level_must_be_a_dictionary() {
     );
     let inner = Inner { name: "n".into() };
     let wrapped = to_dictionary(&Wrapper(inner)).unwrap();
-    assert_eq!(wrapped.get_string(c"name"), Some(c"n"));
+    assert_eq!(wrapped.get_as::<&CStr>(c"name"), Some(c"n"));
     let circle = to_dictionary(&Shape::Circle(2.0)).unwrap();
-    assert_eq!(circle.get_double(c"Circle"), Some(2.0));
+    assert_eq!(circle.get_as::<f64>(c"Circle"), Some(2.0));
     let map = to_dictionary(&BTreeMap::from([("k", "v")])).unwrap();
-    assert_eq!(map.get_string(c"k"), Some(c"v"));
+    assert_eq!(map.get_as::<&CStr>(c"k"), Some(c"v"));
 }
 
 #[test]
@@ -443,11 +453,11 @@ fn borrowed_fields_point_into_the_dictionary() {
     assert_eq!(borrowed.bytes, b"raw");
     assert_eq!(
         borrowed.text.as_ptr(),
-        dict.get_string(c"text").unwrap().as_ptr().cast()
+        dict.get_as::<&CStr>(c"text").unwrap().as_ptr().cast()
     );
     assert_eq!(
         borrowed.bytes.as_ptr(),
-        dict.get_data(c"bytes").unwrap().as_ptr()
+        dict.get_as::<&[u8]>(c"bytes").unwrap().as_ptr()
     );
 }
 
@@ -738,19 +748,37 @@ fn xpc_types_pass_through_unchanged() {
         dates: BTreeMap::from([("start".into(), Date::from_unix_nanos(9))]),
     };
     let dict = to_dictionary(&handles).unwrap();
-    assert_eq!(dict.get_fd(c"fd").unwrap().as_ptr(), handles.fd.as_ptr());
     assert_eq!(
-        dict.get_endpoint(c"endpoint").unwrap().as_ptr(),
+        dict.get_as::<&Fd>(c"fd").unwrap().as_ptr(),
+        handles.fd.as_ptr()
+    );
+    assert_eq!(
+        dict.get_as::<&Endpoint>(c"endpoint").unwrap().as_ptr(),
         handles.endpoint.as_ptr()
     );
-    assert_eq!(dict.get_uuid(c"uuid"), Some(&[7; 16]));
-    assert_eq!(dict.get_date(c"date"), Some(-5));
-    let fds = dict.get_array(c"fds").unwrap();
-    assert_eq!(fds.get_fd(1).unwrap().as_ptr(), handles.fds[1].as_ptr());
-    assert_eq!(dict.get_uuid(c"some_uuid"), Some(&[8; 16]));
+    assert_eq!(
+        dict.get_as::<&Uuid>(c"uuid").map(Uuid::as_bytes),
+        Some(&[7; 16])
+    );
+    assert_eq!(
+        dict.get_as::<&Date>(c"date").map(Date::unix_nanos),
+        Some(-5)
+    );
+    let fds = dict.get_as::<&Array>(c"fds").unwrap();
+    assert_eq!(
+        fds.get_as::<&Fd>(1).unwrap().as_ptr(),
+        handles.fds[1].as_ptr()
+    );
+    assert_eq!(
+        dict.get_as::<&Uuid>(c"some_uuid").map(Uuid::as_bytes),
+        Some(&[8; 16])
+    );
     assert!(!dict.contains_key(c"no_uuid"));
-    let dates = dict.get_dictionary(c"dates").unwrap();
-    assert_eq!(dates.get_date(c"start"), Some(9));
+    let dates = dict.get_as::<&Dictionary>(c"dates").unwrap();
+    assert_eq!(
+        dates.get_as::<&Date>(c"start").map(Date::unix_nanos),
+        Some(9)
+    );
 
     let back: Handles = from_dictionary(&dict).unwrap();
     assert_eq!(back.fd.as_ptr(), handles.fd.as_ptr());
@@ -762,7 +790,10 @@ fn xpc_types_pass_through_unchanged() {
     assert!(back.no_uuid.is_none());
     assert_eq!(back.dates["start"].unix_nanos(), 9);
     let dict = to_dictionary(&Borrowing { fd: &handles.fd }).unwrap();
-    assert_eq!(dict.get_fd(c"fd").unwrap().as_ptr(), handles.fd.as_ptr());
+    assert_eq!(
+        dict.get_as::<&Fd>(c"fd").unwrap().as_ptr(),
+        handles.fd.as_ptr()
+    );
 
     let read_null: Option<Retained<Uuid>> = read(Null::new()).unwrap();
     assert!(read_null.is_none());
@@ -934,7 +965,7 @@ struct ClaimImpostor;
 #[test]
 fn reserved_names_write_other_types_unchanged() {
     let dict = to_dictionary(&V { v: Impostor(1) }).unwrap();
-    assert_eq!(dict.get_uint64(c"v"), Some(1));
+    assert_eq!(dict.get_as::<u64>(c"v"), Some(1));
 
     // A slot left offering an object would change serde_json's error to a type mismatch
     assert_eq!(read::<Impostor>(Uint64::new(2)).unwrap().0, 2);
@@ -1432,7 +1463,7 @@ fn buffered_fields_cant_carry_xpc_types() {
     );
 
     let own = to_dictionary(&Tagged::Own { fd: dev_null() }).unwrap();
-    assert!(own.get_fd(c"fd").is_some());
+    assert!(own.get_as::<&Fd>(c"fd").is_some());
     assert!(
         write_err(Tagged::Wrap(Kind::Open { fd: dev_null() }))
             .contains("an `Fd` serializes only through")
@@ -1459,7 +1490,7 @@ fn string_like_keys_round_trip() {
 
     let options = BTreeMap::from([(Some("name".to_owned()), 1)]);
     let dict = to_dictionary(&options).unwrap();
-    assert_eq!(dict.get_int64(c"name"), Some(1));
+    assert_eq!(dict.get_as::<i64>(c"name"), Some(1));
     assert_eq!(
         from_dictionary::<BTreeMap<Option<std::string::String>, i32>>(&dict).unwrap(),
         options
@@ -1467,7 +1498,7 @@ fn string_like_keys_round_trip() {
 
     let colors = BTreeMap::from([(Color::Red, 3)]);
     let dict = to_dictionary(&colors).unwrap();
-    assert_eq!(dict.get_int64(c"Red"), Some(3));
+    assert_eq!(dict.get_as::<i64>(c"Red"), Some(3));
     assert_eq!(
         from_dictionary::<BTreeMap<Color, i32>>(&dict).unwrap(),
         colors
@@ -1475,7 +1506,7 @@ fn string_like_keys_round_trip() {
 
     let names = BTreeMap::from([(Name("name".into()), 2)]);
     let dict = to_dictionary(&names).unwrap();
-    assert_eq!(dict.get_int64(c"name"), Some(2));
+    assert_eq!(dict.get_as::<i64>(c"name"), Some(2));
     assert_eq!(
         from_dictionary::<BTreeMap<Name, i32>>(&dict).unwrap(),
         names
@@ -1547,7 +1578,7 @@ fn buffered_fields_cant_read_128_bit_integers() {
         counts: Counts { wide: 7 },
     })
     .unwrap();
-    assert_eq!(dict.get_uint64(c"wide"), Some(7));
+    assert_eq!(dict.get_as::<u64>(c"wide"), Some(7));
     assert_eq!(
         from_dictionary::<Message>(&dict).unwrap_err().to_string(),
         "u128 is not supported"
@@ -1555,7 +1586,7 @@ fn buffered_fields_cant_read_128_bit_integers() {
     assert_eq!(read::<u128>(Uint64::new(7)).unwrap(), 7);
 
     let dict = to_dictionary(&Tagged::Count { n: -7 }).unwrap();
-    assert_eq!(dict.get_int64(c"n"), Some(-7));
+    assert_eq!(dict.get_as::<i64>(c"n"), Some(-7));
     assert_eq!(
         from_dictionary::<Tagged>(&dict).unwrap_err().to_string(),
         "i128 is not supported"
@@ -1571,7 +1602,7 @@ fn a_thread_local_destructor_can_serialize_xpc_types() {
             let result = to_dictionary(&V {
                 v: Date::from_unix_nanos(7),
             })
-            .map(|dict| dict.get_date(c"v").unwrap_or(0))
+            .map(|dict| dict.get_as::<&Date>(c"v").map_or(0, Date::unix_nanos))
             .map_err(|e| e.to_string());
             let _ = self.0.send(result);
         }
@@ -1608,7 +1639,7 @@ fn byte_fields_read_data_and_strings() {
     }
 
     let dict = to_dictionary(&Borrowed { v: b"raw" }).unwrap();
-    assert_eq!(dict.get_data(c"v"), Some(&b"raw"[..]));
+    assert_eq!(dict.get_as::<&[u8]>(c"v"), Some(&b"raw"[..]));
     assert_eq!(
         from_dictionary::<Borrowed<'_>>(&dict).unwrap(),
         Borrowed { v: b"raw" }
@@ -1635,7 +1666,7 @@ fn byte_fields_read_data_and_strings() {
         v: std::ffi::CString::from(c"raw"),
     })
     .unwrap();
-    assert_eq!(written.get_data(c"v"), Some(&b"raw"[..]));
+    assert_eq!(written.get_as::<&[u8]>(c"v"), Some(&b"raw"[..]));
 }
 
 #[test]
@@ -1663,25 +1694,27 @@ fn other_enum_representations_round_trip() {
     }
 
     let line = to_dictionary(&Internal::Line { len: 3 }).unwrap();
-    assert_eq!(line.get_string(c"type"), Some(c"Line"));
-    assert_eq!(line.get_uint64(c"len"), Some(3));
+    assert_eq!(line.get_as::<&CStr>(c"type"), Some(c"Line"));
+    assert_eq!(line.get_as::<u64>(c"len"), Some(3));
     let point = to_dictionary(&Internal::Point).unwrap();
-    assert_eq!(point.get_string(c"type"), Some(c"Point"));
+    assert_eq!(point.get_as::<&CStr>(c"type"), Some(c"Point"));
     for value in [Internal::Line { len: 3 }, Internal::Point] {
         let dict = to_dictionary(&value).unwrap();
         assert_eq!(from_dictionary::<Internal>(&dict).unwrap(), value);
     }
 
     let line = to_dictionary(&Adjacent::Line { len: 3 }).unwrap();
-    assert_eq!(line.get_string(c"t"), Some(c"Line"));
+    assert_eq!(line.get_as::<&CStr>(c"t"), Some(c"Line"));
     assert_eq!(
-        line.get_dictionary(c"c").unwrap().get_uint64(c"len"),
+        line.get_as::<&Dictionary>(c"c")
+            .unwrap()
+            .get_as::<u64>(c"len"),
         Some(3)
     );
     let pair = to_dictionary(&Adjacent::Pair(1, 2)).unwrap();
-    assert_eq!(pair.get_array(c"c").unwrap().len(), 2);
+    assert_eq!(pair.get_as::<&Array>(c"c").unwrap().len(), 2);
     let point = to_dictionary(&Adjacent::Point).unwrap();
-    assert_eq!(point.get_string(c"t"), Some(c"Point"));
+    assert_eq!(point.get_as::<&CStr>(c"t"), Some(c"Point"));
     assert!(!point.contains_key(c"c"));
     for value in [
         Adjacent::Line { len: 3 },
@@ -1693,7 +1726,7 @@ fn other_enum_representations_round_trip() {
     }
 
     let named = to_dictionary(&Untagged::Named { n: 7 }).unwrap();
-    assert_eq!(named.get_uint64(c"n"), Some(7));
+    assert_eq!(named.get_as::<u64>(c"n"), Some(7));
     for value in [
         Untagged::Named { n: 7 },
         Untagged::Text { text: "a".into() },
@@ -1734,7 +1767,7 @@ fn buffered_enums_cant_read_xpc_types() {
                                untagged, internally tagged or adjacently tagged enum";
 
     let dict = to_dictionary(&Untagged::Open { fd: dev_null() }).unwrap();
-    assert!(dict.get_fd(c"fd").is_some());
+    assert!(dict.get_as::<&Fd>(c"fd").is_some());
     let err = from_dictionary::<Untagged>(&dict)
         .err()
         .unwrap()
@@ -1742,7 +1775,7 @@ fn buffered_enums_cant_read_xpc_types() {
     assert!(err.ends_with(UNSUPPORTED), "{err}");
 
     let dict = to_dictionary(&Internal::Open { fd: dev_null() }).unwrap();
-    assert!(dict.get_fd(c"fd").is_some());
+    assert!(dict.get_as::<&Fd>(c"fd").is_some());
     let err = from_dictionary::<Internal>(&dict)
         .err()
         .unwrap()
@@ -1781,7 +1814,7 @@ fn an_untagged_variant_serializes_only_when_its_content_is_a_dictionary() {
 
     assert!(to_dictionary(&Count::Wide(7)).is_err());
     let dict = to_dictionary(&Count::Named { n: 7 }).unwrap();
-    assert_eq!(dict.get_uint64(c"n"), Some(7));
+    assert_eq!(dict.get_as::<u64>(c"n"), Some(7));
 }
 
 #[test]
@@ -2028,20 +2061,22 @@ fn untyped_values_read_from_other_formats() {
     let Value::Dictionary(dict) = value else {
         panic!("expected a dictionary, found {value:?}");
     };
-    assert_eq!(dict.get_int64(c"small"), Some(5));
-    assert_eq!(dict.get_int64(c"edge"), Some(i64::MAX));
-    assert_eq!(dict.get_uint64(c"over"), Some(1 << 63));
-    assert_eq!(dict.get_uint64(c"big"), Some(u64::MAX));
-    assert_eq!(dict.get_int64(c"negative"), Some(-5));
-    assert_eq!(dict.get_double(c"float"), Some(0.5));
-    assert_eq!(dict.get_string(c"text"), Some(c"x"));
-    assert_eq!(dict.get_bool(c"flag"), Some(true));
+    assert_eq!(dict.get_as::<i64>(c"small"), Some(5));
+    assert_eq!(dict.get_as::<i64>(c"edge"), Some(i64::MAX));
+    assert_eq!(dict.get_as::<u64>(c"over"), Some(1 << 63));
+    assert_eq!(dict.get_as::<u64>(c"big"), Some(u64::MAX));
+    assert_eq!(dict.get_as::<i64>(c"negative"), Some(-5));
+    assert_eq!(dict.get_as::<f64>(c"float"), Some(0.5));
+    assert_eq!(dict.get_as::<&CStr>(c"text"), Some(c"x"));
+    assert_eq!(dict.get_as::<bool>(c"flag"), Some(true));
     assert!(matches!(dict.get(c"none"), Some(ValueRef::Null(_))));
-    let list = dict.get_array(c"list").unwrap();
-    assert_eq!(list.get_int64(0), Some(1));
-    assert_eq!(list.get_string(1), Some(c"two"));
+    let list = dict.get_as::<&Array>(c"list").unwrap();
+    assert_eq!(list.get_as::<i64>(0), Some(1));
+    assert_eq!(list.get_as::<&CStr>(1), Some(c"two"));
     assert_eq!(
-        dict.get_dictionary(c"map").unwrap().get_int64(c"k"),
+        dict.get_as::<&Dictionary>(c"map")
+            .unwrap()
+            .get_as::<i64>(c"k"),
         Some(1)
     );
 
@@ -2086,23 +2121,26 @@ fn round_trips_through_other_formats_keep_what_the_format_keeps() {
     let Value::Dictionary(json) = json else {
         panic!("expected a dictionary");
     };
-    assert_eq!(json.get_int64(c"count"), Some(42));
-    let blob = json.get_array(c"blob").unwrap();
-    assert_eq!((blob.get_int64(0), blob.get_int64(1)), (Some(1), Some(2)));
+    assert_eq!(json.get_as::<i64>(c"count"), Some(42));
+    let blob = json.get_as::<&Array>(c"blob").unwrap();
     assert_eq!(
-        json.get_string(c"id"),
+        (blob.get_as::<i64>(0), blob.get_as::<i64>(1)),
+        (Some(1), Some(2))
+    );
+    assert_eq!(
+        json.get_as::<&CStr>(c"id"),
         Some(c"6f1c0a52-9b3e-4d1f-8a7c-2e5b9d0c4f61")
     );
-    assert_eq!(json.get_int64(c"at"), Some(9));
+    assert_eq!(json.get_as::<i64>(c"at"), Some(9));
 
     let cbor_value: Value = ciborium::from_reader(&cbor(&*dict)[..]).unwrap();
     let Value::Dictionary(cbor_dict) = cbor_value else {
         panic!("expected a dictionary");
     };
-    assert_eq!(cbor_dict.get_int64(c"count"), Some(42));
-    assert_eq!(cbor_dict.get_data(c"blob"), Some(&b"\x01\x02"[..]));
-    assert_eq!(cbor_dict.get_data(c"id"), Some(&UUID[..]));
-    assert_eq!(cbor_dict.get_int64(c"at"), Some(9));
+    assert_eq!(cbor_dict.get_as::<i64>(c"count"), Some(42));
+    assert_eq!(cbor_dict.get_as::<&[u8]>(c"blob"), Some(&b"\x01\x02"[..]));
+    assert_eq!(cbor_dict.get_as::<&[u8]>(c"id"), Some(&UUID[..]));
+    assert_eq!(cbor_dict.get_as::<i64>(c"at"), Some(9));
 
     let typed: Typed = ciborium::from_reader(&cbor(&*dict)[..]).unwrap();
     assert_eq!(*typed.id.as_bytes(), UUID);
@@ -2121,7 +2159,7 @@ fn untyped_maps_from_other_formats_check_their_keys() {
     let Value::Dictionary(dict) = value else {
         panic!("expected a dictionary");
     };
-    assert_eq!(dict.get_int64(c"a"), Some(2));
+    assert_eq!(dict.get_as::<i64>(c"a"), Some(2));
     assert_eq!(dict.len(), 1);
 
     let numbered = cbor(&BTreeMap::from([(1, 2)]));
@@ -2146,7 +2184,7 @@ fn untyped_maps_from_other_formats_check_their_keys() {
     else {
         panic!("expected a dictionary");
     };
-    assert_eq!(dict.get_int64(c"a"), Some(1));
+    assert_eq!(dict.get_as::<i64>(c"a"), Some(1));
 }
 
 #[test]
@@ -2319,12 +2357,12 @@ fn buffered_uuids_and_dates_travel_in_their_serde_forms() {
         },
     })
     .unwrap();
-    let stamped = dict.get_dictionary(c"Stamped").unwrap();
+    let stamped = dict.get_as::<&Dictionary>(c"Stamped").unwrap();
     assert_eq!(
-        stamped.get_string(c"id"),
+        stamped.get_as::<&CStr>(c"id"),
         Some(c"6f1c0a52-9b3e-4d1f-8a7c-2e5b9d0c4f61")
     );
-    assert_eq!(stamped.get_int64(c"at"), Some(9));
+    assert_eq!(stamped.get_as::<i64>(c"at"), Some(9));
 
     // A direct field reads the serde form too, as a buffered one does
     let read = from_dictionary::<Stamp>(stamped).unwrap();
@@ -2359,7 +2397,7 @@ fn flattened_untyped_values_keep_their_childrens_types() {
     assert!(matches!(dict.get(c"id"), Some(ValueRef::Uuid(_))));
     assert!(matches!(dict.get(c"at"), Some(ValueRef::Date(_))));
     assert!(matches!(dict.get(c"fd"), Some(ValueRef::Fd(_))));
-    let list = dict.get_array(c"list").unwrap();
+    let list = dict.get_as::<&Array>(c"list").unwrap();
     assert!(matches!(list.get(0), Some(ValueRef::Uuid(_))));
 
     // Serde buffers a flattened field on the way in, where it can't hold an fd
@@ -2394,7 +2432,7 @@ fn flattened_untyped_values_keep_their_childrens_types() {
         panic!("expected a dictionary");
     };
     assert_eq!(
-        extra.get_string(c"id"),
+        extra.get_as::<&CStr>(c"id"),
         Some(c"6f1c0a52-9b3e-4d1f-8a7c-2e5b9d0c4f61")
     );
 }

@@ -3,6 +3,7 @@ use std::{
     error::Error,
     ffi::{CStr, CString},
     fmt, ptr,
+    str::Utf8Error,
 };
 
 use libxpc_sys::{
@@ -14,22 +15,33 @@ use libxpc_sys::{
 };
 
 use crate::{
-    message::{Array, AsValue, Dictionary, Null, debug_assert_not_connection},
+    message::{
+        Array, AsValue, Bool, Data, Dictionary, Double, Int64, Null, String, Uint64,
+        debug_assert_not_connection,
+    },
     object::Object,
-    rc::Retained,
+    rc::{Retained, XpcObject},
 };
 
 /// A dictionary key: a [`CStr`], [`CString`], [`str`] or [`String`](std::string::String),
 /// always passed by reference.
 ///
 /// A C string can't fail. A Rust string fails with [`NulInKey`] if it holds a nul, so it needs
-/// [`try_insert`](crate::message::DictionaryBuilder::try_insert). `insert` rejects a Rust string
-/// key at compile time:
+/// [`try_insert`](crate::message::DictionaryBuilder::try_insert) or
+/// [`try_get_as`](crate::message::Dictionary::try_get_as). `insert` and
+/// [`get_as`](crate::message::Dictionary::get_as) reject a Rust string key at compile time:
 ///
 /// ```compile_fail,E0271
 /// use xpc::message::Dictionary;
 ///
 /// let message = Dictionary::builder().insert("count", 1).build();
+/// ```
+///
+/// ```compile_fail,E0271
+/// use xpc::message::Dictionary;
+///
+/// let message = Dictionary::builder().insert(c"count", 1).build();
+/// let count: Option<i64> = message.get_as("count");
 /// ```
 ///
 /// It's sealed, so only this crate implements it.
@@ -39,8 +51,7 @@ use crate::{
     note = "a key is a `CStr`, `CString`, `str` or `String`, passed by reference"
 )]
 pub trait Key: private::SealedKey {
-    /// The error when the key holds a nul: [`Infallible`] for a C string, and [`NulInKey`] for
-    /// a Rust string.
+    /// The error is [`Infallible`] for a C string and [`NulInKey`] for a Rust string.
     type Error: Into<NulInKey>;
 
     #[doc(hidden)]
@@ -84,8 +95,9 @@ pub trait Key: private::SealedKey {
 ///     .insert(c"id", Uuid::new([7; 16]))
 ///     .build();
 ///
-/// assert_eq!(message.get_date(c"created"), Some(1_700_000_000_000_000_000));
-/// assert_eq!(message.get_uuid(c"id"), Some(&[7; 16]));
+/// let created = message.get_as::<&Date>(c"created").map(Date::unix_nanos);
+/// assert_eq!(created, Some(1_700_000_000_000_000_000));
+/// assert_eq!(message.get_as::<&Uuid>(c"id").map(Uuid::as_bytes), Some(&[7; 16]));
 /// ```
 ///
 /// `insert` rejects a Rust string value at compile time, because it can fail:
@@ -103,8 +115,7 @@ pub trait Key: private::SealedKey {
     note = "`xpc::message::ToValue` lists the types a message can store"
 )]
 pub trait ToValue: private::SealedValue {
-    /// The error when the value can't be stored: [`Infallible`] for most types, and
-    /// [`NulInValue`] for a Rust string.
+    /// The error is [`Infallible`] for most types and [`NulInValue`] for a Rust string.
     type Error: Into<InsertError>;
 
     #[doc(hidden)]
@@ -112,7 +123,8 @@ pub trait ToValue: private::SealedValue {
 }
 
 /// A Rust string key holds a nul, so it can't be a key. It comes from
-/// [`try_insert`](super::DictionaryBuilder::try_insert), which a Rust string key needs.
+/// [`try_insert`](super::DictionaryBuilder::try_insert) and
+/// [`try_get_as`](super::Dictionary::try_get_as), which a Rust string key needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NulInKey {
     position: usize,
@@ -211,6 +223,130 @@ impl From<Infallible> for InsertError {
     }
 }
 
+/// A Rust value that a dictionary, array or [`ValueRef`](super::ValueRef) reads with `get_as` and
+/// `try_get_as`, from the XPC type below.
+///
+/// | Rust type | XPC type read | Can fail |
+/// |---|---|---|
+/// | `bool` | [`Bool`](super::Bool) | No |
+/// | `i64` | [`Int64`](super::Int64) | No |
+/// | `u64` | [`Uint64`](super::Uint64) | No |
+/// | `f64` | [`Double`](super::Double) | No |
+/// | `&CStr`, `CString` | [`String`](super::String) | No |
+/// | `&str`, `String` | [`String`](super::String) | Yes, if it isn't UTF-8 |
+/// | `&[u8]`, `Vec<u8>` | [`Data`](super::Data) | No |
+/// | `&T` for an XPC value `T`, such as `&Dictionary` or `&Null` | `T` | No |
+/// | [`Retained<T>`] for an XPC value `T` | `T`, retained | No |
+///
+/// A value of another XPC type reads as `None`, so `get_as::<u64>` on an [`Int64`](super::Int64)
+/// returns `None`. A getter checks the type and never converts. `i32`, `f32` and the other narrow
+/// types aren't readable, so a caller reads the wide type and decides with [`TryFrom`] or a cast
+/// what an out-of-range value does. `&Object` reads a value of any type.
+///
+/// ```compile_fail,E0277
+/// use xpc::message::Dictionary;
+///
+/// let message = Dictionary::builder().insert(c"count", 5).build();
+/// let count = message.get_as::<i32>(c"count");
+/// ```
+///
+/// libxpc allows a string with a nul inside it. `&CStr`, `CString`, `&str` and `String` read it up
+/// to the first nul, as [`String::to_c_str`](super::String::to_c_str) does, and `&String` with
+/// [`as_bytes`](super::String::as_bytes) reads all of it.
+///
+/// An array [`Null`](super::Null), which [`push`](super::ArrayBuilder::push) writes for `None`,
+/// reads as `&Null`. A date or UUID reads as its XPC object, [`Date`](super::Date) or
+/// [`Uuid`](super::Uuid). Borrowed reads, such as `&str` and `&Dictionary`, borrow from the
+/// message, and owned reads, such as `String`, copy.
+///
+/// A value that can't fail goes through `get_as`. One that can fail goes through `try_get_as`, and
+/// `get_as` rejects it at compile time:
+///
+/// ```compile_fail,E0271
+/// use xpc::message::Dictionary;
+///
+/// let message = Dictionary::builder().insert(c"name", c"worker").build();
+/// let name: Option<&str> = message.get_as(c"name");
+/// ```
+///
+/// It's sealed, so only this crate implements it.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be read from an XPC message",
+    label = "not readable from an XPC value",
+    note = "`xpc::message::FromValue` lists the types a message can be read as"
+)]
+pub trait FromValue<'a>: private::SealedFromValue + Sized {
+    /// The error is [`Infallible`] for most types and [`Utf8Error`] for a Rust string.
+    type Error: Into<GetError>;
+
+    /// Returns `None` when `value` has another XPC type.
+    #[doc(hidden)]
+    fn read(value: &'a Object) -> Option<Result<Self, Self::Error>>;
+}
+
+/// The error from [`Dictionary::try_get_as`](super::Dictionary::try_get_as),
+/// [`Array::try_get_as`](super::Array::try_get_as) and
+/// [`ValueRef::try_get_as`](super::ValueRef::try_get_as). It says whether the key or the value was
+/// bad and where, and never includes the value, because values are often secrets. Only a dictionary
+/// lookup has a key to fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GetError {
+    /// The key holds a nul.
+    Key(NulInKey),
+    /// The value was read as a Rust string, and it isn't UTF-8.
+    Value(Utf8Error),
+}
+
+impl fmt::Display for GetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Key(e) => e.fmt(f),
+            Self::Value(e) => write!(f, "a value isn't UTF-8 from byte {}", e.valid_up_to()),
+        }
+    }
+}
+
+impl Error for GetError {}
+
+impl From<NulInKey> for GetError {
+    #[inline]
+    fn from(e: NulInKey) -> Self {
+        Self::Key(e)
+    }
+}
+
+impl From<Utf8Error> for GetError {
+    #[inline]
+    fn from(e: Utf8Error) -> Self {
+        Self::Value(e)
+    }
+}
+
+impl From<Infallible> for GetError {
+    #[inline]
+    fn from(never: Infallible) -> Self {
+        match never {}
+    }
+}
+
+/// Reads `value` as a `T`, for the getters that can fail.
+#[inline]
+pub(super) fn try_read<'a, T: FromValue<'a>>(
+    value: Option<&'a Object>,
+) -> Result<Option<T>, GetError> {
+    value.and_then(T::read).transpose().map_err(Into::into)
+}
+
+/// Reads `value` as a `T`, for the getters that can't fail.
+#[inline]
+pub(super) fn read<'a, T: FromValue<'a, Error = Infallible>>(
+    value: Option<&'a Object>,
+) -> Option<T> {
+    let Ok(value) = T::read(value?)?;
+    Some(value)
+}
+
 pub(super) use private::Slot;
 
 mod private {
@@ -221,6 +357,8 @@ mod private {
     pub trait SealedKey {}
 
     pub trait SealedValue {}
+
+    pub trait SealedFromValue {}
 
     /// Where a [`ToValue`](super::ToValue) writes: an entry in a dictionary under construction, or
     /// the end of an array under construction. It borrows the builder's object mutably, and a
@@ -490,6 +628,78 @@ impl<T: AsValue + ?Sized> ToValue for T {
     fn write(&self, slot: Slot<'_>) -> Result<(), Infallible> {
         slot.object(self.as_object());
         Ok(())
+    }
+}
+
+macro_rules! infallible_reads {
+    ($($ty:ty => |$value:ident| $read:expr;)*) => {
+        $(
+            impl<'a> private::SealedFromValue for $ty {}
+
+            impl<'a> FromValue<'a> for $ty {
+                type Error = Infallible;
+
+                #[inline]
+                fn read($value: &'a Object) -> Option<Result<Self, Infallible>> {
+                    $read.map(Ok)
+                }
+            }
+        )*
+    };
+}
+
+infallible_reads! {
+    bool => |v| v.downcast_ref().map(Bool::value);
+    i64 => |v| v.downcast_ref().map(Int64::value);
+    u64 => |v| v.downcast_ref().map(Uint64::value);
+    f64 => |v| v.downcast_ref().map(Double::value);
+    &'a CStr => |v| v.downcast_ref().map(String::to_c_str);
+    CString => |v| v.downcast_ref().map(|s: &String| s.to_c_str().to_owned());
+    &'a [u8] => |v| v.downcast_ref().map(Data::as_slice);
+    Vec<u8> => |v| v.downcast_ref().map(|d: &Data| d.as_slice().to_vec());
+}
+
+impl private::SealedFromValue for &str {}
+
+impl<'a> FromValue<'a> for &'a str {
+    type Error = Utf8Error;
+
+    #[inline]
+    fn read(value: &'a Object) -> Option<Result<Self, Utf8Error>> {
+        value.downcast_ref().map(|s: &String| s.to_c_str().to_str())
+    }
+}
+
+impl private::SealedFromValue for std::string::String {}
+
+impl<'a> FromValue<'a> for std::string::String {
+    type Error = Utf8Error;
+
+    #[inline]
+    fn read(value: &'a Object) -> Option<Result<Self, Utf8Error>> {
+        <&str>::read(value).map(|text| text.map(ToOwned::to_owned))
+    }
+}
+
+impl<T: XpcObject + AsValue> private::SealedFromValue for &T {}
+
+impl<'a, T: XpcObject + AsValue> FromValue<'a> for &'a T {
+    type Error = Infallible;
+
+    #[inline]
+    fn read(value: &'a Object) -> Option<Result<Self, Infallible>> {
+        value.downcast_ref().map(Ok)
+    }
+}
+
+impl<T: XpcObject + AsValue> private::SealedFromValue for Retained<T> {}
+
+impl<'a, T: XpcObject + AsValue> FromValue<'a> for Retained<T> {
+    type Error = Infallible;
+
+    #[inline]
+    fn read(value: &'a Object) -> Option<Result<Self, Infallible>> {
+        value.downcast_ref().map(|v| Ok(Retained::retain(v)))
     }
 }
 

@@ -1,5 +1,7 @@
+use std::ffi::CStr;
+
 use super::{Array, ArrayBuilder};
-use crate::message::{Data, Date, Dictionary, Int64, String, Uuid, ValueRef};
+use crate::message::{Data, Date, Dictionary, Endpoint, Int64, String, Uuid, ValueRef};
 
 #[test]
 fn push_and_get() {
@@ -33,24 +35,24 @@ fn typed_pushes_and_getters() {
         .build();
 
     assert_eq!(array.len(), 8);
-    assert_eq!(array.get_bool(0), Some(true));
-    assert_eq!(array.get_int64(1), Some(-3));
-    assert_eq!(array.get_uint64(2), Some(u64::MAX));
-    assert_eq!(array.get_double(3), Some(2.5));
-    assert_eq!(array.get_date(4), Some(-5));
-    assert_eq!(array.get_string(5), Some(c"s"));
-    assert_eq!(array.get_data(6), Some(&b"d"[..]));
-    assert_eq!(array.get_uuid(7), Some(&[9; 16]));
+    assert_eq!(array.get_as::<bool>(0), Some(true));
+    assert_eq!(array.get_as::<i64>(1), Some(-3));
+    assert_eq!(array.get_as::<u64>(2), Some(u64::MAX));
+    assert_eq!(array.get_as::<f64>(3), Some(2.5));
+    assert_eq!(array.get_as::<&Date>(4).map(Date::unix_nanos), Some(-5));
+    assert_eq!(array.get_as::<&CStr>(5), Some(c"s"));
+    assert_eq!(array.get_as::<&[u8]>(6), Some(&b"d"[..]));
+    assert_eq!(array.get_as::<&Uuid>(7).map(Uuid::as_bytes), Some(&[9; 16]));
 
-    assert_eq!(array.get_bool(1), None);
-    assert_eq!(array.get_int64(5), None);
-    assert_eq!(array.get_double(8), None);
-    assert_eq!(array.get_string(usize::MAX), None);
-    assert_eq!(array.get_date(8), None);
-    assert_eq!(array.get_data(8), None);
+    assert_eq!(array.get_as::<bool>(1), None);
+    assert_eq!(array.get_as::<i64>(5), None);
+    assert_eq!(array.get_as::<f64>(8), None);
+    assert_eq!(array.get_as::<&CStr>(usize::MAX), None);
+    assert_eq!(array.get_as::<&Date>(8).map(Date::unix_nanos), None);
+    assert_eq!(array.get_as::<&[u8]>(8), None);
     assert!(ArrayBuilder::default().build().is_empty());
-    assert_eq!(array.get_data(0), None);
-    assert_eq!(array.get_uuid(8), None);
+    assert_eq!(array.get_as::<&[u8]>(0), None);
+    assert_eq!(array.get_as::<&Uuid>(8).map(Uuid::as_bytes), None);
 }
 
 #[test]
@@ -62,11 +64,11 @@ fn stored_defaults_in_arrays_differ_from_missing_values() {
         .push(b"")
         .push(f64::NAN)
         .build();
-    assert_eq!(array.get_bool(0), Some(false));
-    assert_eq!(array.get_int64(1), Some(0));
-    assert_eq!(array.get_date(2), Some(0));
-    assert_eq!(array.get_data(3), Some(&b""[..]));
-    assert!(array.get_double(4).is_some_and(f64::is_nan));
+    assert_eq!(array.get_as::<bool>(0), Some(false));
+    assert_eq!(array.get_as::<i64>(1), Some(0));
+    assert_eq!(array.get_as::<&Date>(2).map(Date::unix_nanos), Some(0));
+    assert_eq!(array.get_as::<&[u8]>(3), Some(&b""[..]));
+    assert!(array.get_as::<f64>(4).is_some_and(f64::is_nan));
 }
 
 #[test]
@@ -84,19 +86,22 @@ fn nested_values_and_file_descriptors_in_arrays() {
         .push(&endpoint)
         .build();
 
-    assert_eq!(array.get_dictionary(0).unwrap().get_int64(c"n"), Some(1));
-    assert_eq!(array.get_array(1).unwrap().get_int64(0), Some(2));
-    assert!(array.get_fd(2).unwrap().dup().is_ok());
-    assert_eq!(array.get_endpoint(3), Some(&*endpoint));
+    assert_eq!(
+        array.get_as::<&Dictionary>(0).unwrap().get_as::<i64>(c"n"),
+        Some(1)
+    );
+    assert_eq!(array.get_as::<&Array>(1).unwrap().get_as::<i64>(0), Some(2));
+    assert!(array.get_as::<&Fd>(2).unwrap().dup().is_ok());
+    assert_eq!(array.get_as::<&Endpoint>(3), Some(&*endpoint));
 
-    assert!(array.get_dictionary(1).is_none());
-    assert!(array.get_array(4).is_none());
-    assert!(array.get_fd(0).is_none());
-    assert!(array.get_dictionary(4).is_none());
-    assert!(array.get_array(0).is_none());
-    assert!(array.get_fd(4).is_none());
-    assert!(array.get_endpoint(2).is_none());
-    assert!(array.get_endpoint(4).is_none());
+    assert!(array.get_as::<&Dictionary>(1).is_none());
+    assert!(array.get_as::<&Array>(4).is_none());
+    assert!(array.get_as::<&Fd>(0).is_none());
+    assert!(array.get_as::<&Dictionary>(4).is_none());
+    assert!(array.get_as::<&Array>(0).is_none());
+    assert!(array.get_as::<&Fd>(4).is_none());
+    assert!(array.get_as::<&Endpoint>(2).is_none());
+    assert!(array.get_as::<&Endpoint>(4).is_none());
 }
 
 #[cfg(debug_assertions)]
@@ -146,8 +151,8 @@ fn builders_collect_and_extend() {
     builder.extend([String::new(c"s")]);
     let copy = builder.build();
     assert_eq!(copy.len(), 3);
-    assert_eq!(copy.get_int64(1), Some(2));
-    assert_eq!(copy.get_string(2), Some(c"s"));
+    assert_eq!(copy.get_as::<i64>(1), Some(2));
+    assert_eq!(copy.get_as::<&CStr>(2), Some(c"s"));
 }
 
 #[cfg(debug_assertions)]
@@ -182,4 +187,43 @@ fn deprecated_pushes_match_push() {
         .push(Uuid::new([9; 16]))
         .build();
     assert_eq!(typed, generic);
+}
+
+#[test]
+#[expect(deprecated, reason = "the typed getters stay until they're removed")]
+fn deprecated_getters_match_get_as() {
+    use std::os::fd::AsFd;
+
+    use crate::message::{Fd, tests::endpoint};
+
+    let fd = Fd::new(std::io::stdin().as_fd()).unwrap();
+    let array = Array::builder()
+        .push(true)
+        .push(-3)
+        .push(3_u64)
+        .push(2.5)
+        .push(Date::from_unix_nanos(-5))
+        .push(c"s")
+        .push(b"d")
+        .push(Uuid::new([9; 16]))
+        .push(Dictionary::builder().build())
+        .push(Array::builder().build())
+        .push(&fd)
+        .push(endpoint())
+        .build();
+
+    assert_eq!(array.get_bool(0), Some(true));
+    assert_eq!(array.get_int64(1), Some(-3));
+    assert_eq!(array.get_uint64(2), Some(3));
+    assert_eq!(array.get_double(3), Some(2.5));
+    assert_eq!(array.get_date(4), Some(-5));
+    assert_eq!(array.get_string(5), Some(c"s"));
+    assert_eq!(array.get_data(6), Some(&b"d"[..]));
+    assert_eq!(array.get_uuid(7), Some(&[9; 16]));
+    assert!(array.get_dictionary(8).is_some());
+    assert!(array.get_array(9).is_some());
+    assert!(array.get_fd(10).is_some());
+    assert!(array.get_endpoint(11).is_some());
+    assert_eq!(array.get_int64(2), None);
+    assert_eq!(array.get_string(12), None);
 }

@@ -63,7 +63,7 @@ fn a_retain_round_trips_through_a_raw_pointer() {
     assert_eq!(raw, ptr);
 
     let dict: Retained<Dictionary> = unsafe { Retained::from_raw(raw) };
-    assert_eq!(dict.get_int64(c"n"), Some(1));
+    assert_eq!(dict.get_as::<i64>(c"n"), Some(1));
 }
 
 #[test]
