@@ -14,10 +14,12 @@ use crate::message::Dictionary;
 ///
 /// libxpc checks every message the peer sends against it. A connection holds one requirement. To
 /// require several things, join them with `and` in a [code-signing
-/// requirement](Self::code_signing), or with `$and` and `$or` in a [lightweight code
-/// requirement](Self::lightweight_code).
+/// requirement](Self::code_signing), or with [`all`](super::LightweightRequirement::all) and
+/// [`any`](super::LightweightRequirement::any) in a
+/// [`LightweightRequirement`](super::LightweightRequirement).
 ///
-/// A `&CStr` or `&CString` converts into a code-signing requirement, so a builder takes one
+/// A `&CStr` or `&CString` converts into a code-signing requirement, and a
+/// `&LightweightRequirement` into a lightweight code requirement, so a builder takes either
 /// directly.
 ///
 /// libxpc checks code-signing requirements since macOS 12.0, so they need the `macos-12` feature.
@@ -152,6 +154,11 @@ impl<'a> Requirement<'a> {
     /// Apple's [launch constraints
     /// documentation](https://developer.apple.com/documentation/security/defining_launch_environment_and_library_constraints)
     /// lists the facts and operators.
+    ///
+    /// A [`LightweightRequirement`](super::LightweightRequirement) builds the dictionary from
+    /// typed facts, and a reference to one converts into a `Requirement`, as in
+    /// `.peer_requirement(&typed)`. This constructor takes a dictionary built by hand, for the
+    /// facts and operators that type doesn't cover.
     ///
     /// ```
     /// use xpc::{connection::{Listener, Requirement}, message::Dictionary};

@@ -45,7 +45,7 @@ fn echoed_hello(reply: &Dictionary) -> Option<Vec<u8>> {
 
 /// Replies to a request with the request under `echo`, and echoes any other message back as
 /// is.
-fn replying_listener() -> Listener {
+pub(super) fn replying_listener() -> Listener {
     Listener::start(anonymous_listener(), |peer| {
         if let Ok(peer) = peer {
             peer.activate(|conn, message| {
@@ -806,7 +806,7 @@ fn own_requirement() -> Option<CString> {
 #[cfg(feature = "macos-12")]
 /// Returns the signing identifier of this test binary, which the linker signs with its file name,
 /// or `None` when it isn't signed.
-fn own_identifier() -> Option<CString> {
+pub(super) fn own_identifier() -> Option<CString> {
     let exe = std::env::current_exe().unwrap();
     let signed = std::process::Command::new("codesign")
         .arg("-d")
@@ -823,7 +823,7 @@ fn own_identifier() -> Option<CString> {
 /// reply's error kind, or `None` when the reply arrives. A requirement libxpc rejects returns the
 /// builder's error kind.
 #[cfg(feature = "macos-14-4")]
-fn reply_error(
+pub(super) fn reply_error(
     listener: &Listener,
     requirement: Requirement<'_>,
 ) -> Result<Option<ErrorKind>, io::ErrorKind> {

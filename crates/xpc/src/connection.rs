@@ -1214,6 +1214,8 @@ impl Listener {
 
 #[cfg(feature = "macos-14-4")]
 mod entitlement;
+#[cfg(feature = "macos-14-4")]
+mod lightweight;
 #[cfg(feature = "macos-12")]
 mod requirement;
 #[cfg(feature = "stream")]
@@ -1221,6 +1223,11 @@ pub mod stream;
 
 #[cfg(feature = "macos-14-4")]
 pub use entitlement::EntitlementValue;
+#[cfg(feature = "macos-14-4")]
+pub use lightweight::{
+    Condition, EntitlementCheck, EntitlementQuery, EntitlementType, LightweightRequirement,
+    LightweightRequirementBuilder, LightweightRequirementError, ValidationCategory,
+};
 #[cfg(feature = "macos-12")]
 pub use requirement::Requirement;
 #[cfg(test)]
