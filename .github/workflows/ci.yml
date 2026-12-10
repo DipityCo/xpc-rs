@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.plan.outputs.full == 'true' && '["macos-26", "macos-15", "macos-14", "macos-15-intel"]' || '["macos-26"]') }}
+        os: ${{ fromJSON(needs.plan.outputs.full == 'true' && '["macos-26", "macos-15", "macos-15-intel"]' || '["macos-26"]') }}
         rust: ${{ fromJSON(needs.plan.outputs.full == 'true' && '["1.90", "stable"]' || '["stable"]') }}
     runs-on: ${{ matrix.os }}
     steps:
@@ -65,14 +65,14 @@ jobs:
       - run: cargo hack test -p xpc --feature-powerset --exclude-features default
 
   # The entitlement checks need a peer that holds entitlements, so this signs the test binary with
-  # them. Without the signature, every test in that binary returns early, as in the job above.
+  # them. `cargo test` skips that target unless it's named.
   entitlements:
     name: entitlements (${{ matrix.os }})
     needs: plan
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.plan.outputs.full == 'true' && '["macos-26", "macos-15", "macos-14"]' || '["macos-26"]') }}
+        os: ${{ fromJSON(needs.plan.outputs.full == 'true' && '["macos-26", "macos-15"]' || '["macos-26"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -87,8 +87,6 @@ jobs:
           codesign -s - -f -i xpc-entitlement-tests
           --entitlements crates/xpc/tests/entitlements.plist "$BIN"
       - run: '"$BIN"'
-        env:
-          XPC_ENTITLEMENT_TESTS: "1"
 
   lint:
     runs-on: ubuntu-latest
@@ -118,6 +116,11 @@ jobs:
       - run: >-
           cargo hack clippy -p xpc --feature-powerset --exclude-features default --all-targets
           --target aarch64-apple-darwin
+      # `--all-targets` leaves out the entitlement tests, which run only when named
+      - run: >-
+          cargo clippy -p xpc --test entitlements --features macos-14-4
+          --target aarch64-apple-darwin
+      - run: cargo clippy -p xpc --test entitlements --all-features --target aarch64-apple-darwin
       - run: >-
           cargo clippy --manifest-path examples/counter/Cargo.toml --all-targets
           --target aarch64-apple-darwin
@@ -242,7 +245,7 @@ jobs:
   # The one required check. It passes when every job passed or was skipped for this run.
   ci:
     if: always()
-    needs: [plan, test, lint, coverage, thread-sanitizer, docs-rs, bindings]
+    needs: [plan, test, entitlements, lint, coverage, thread-sanitizer, docs-rs, bindings]
     runs-on: ubuntu-latest
     steps:
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')

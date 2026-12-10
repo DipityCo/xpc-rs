@@ -1,18 +1,18 @@
 //! Entitlement checks in lightweight code requirements, judged by libxpc against a real peer.
 //!
-//! The peer is this test binary, so it needs the entitlements in `entitlements.plist`. CI signs it
-//! with them and runs it:
+//! The peer is this test binary, so it needs the entitlements in `entitlements.plist`. Cargo runs
+//! this target only when it's named. CI builds, signs and runs it:
 //!
 //! ```sh
+//! cargo test -p xpc --features macos-14-4 --test entitlements --no-run
 //! codesign -s - -f -i xpc-entitlement-tests --entitlements crates/xpc/tests/entitlements.plist "$BIN"
-//! XPC_ENTITLEMENT_TESTS=1 "$BIN"
+//! "$BIN"
 //! ```
 //!
-//! A binary without them holds nothing the checks select, so each test returns before it builds a
-//! requirement. `XPC_ENTITLEMENT_TESTS` turns that into a failure, so a broken signing step can't
-//! pass.
+//! A binary without the entitlements fails every test before it evaluates a requirement.
 
 use std::{
+    ffi::CStr,
     ffi::CString,
     process::Command,
     sync::{OnceLock, mpsc},
@@ -31,48 +31,38 @@ use xpc::{
 // AMFI kills an ad hoc signed binary whose entitlements fall outside `com.apple.security.`
 const PREFIX: &str = "com.apple.security.xpc-rs.";
 
-struct Signature {
-    entitled: bool,
-    identifier: Option<CString>,
+fn codesign(args: &[&str]) -> std::process::Output {
+    Command::new("codesign")
+        .args(args)
+        .arg(std::env::current_exe().unwrap())
+        .output()
+        .unwrap()
 }
 
-fn signature() -> &'static Signature {
-    static SIGNATURE: OnceLock<Signature> = OnceLock::new();
-    SIGNATURE.get_or_init(|| {
-        let exe = std::env::current_exe().unwrap();
-        let entitlements = Command::new("codesign")
-            .args(["-d", "--xml", "--entitlements", "-"])
-            .arg(&exe)
-            .output()
-            .unwrap();
-        let entitled =
-            String::from_utf8_lossy(&entitlements.stdout).contains(&format!("{PREFIX}flag<"));
-        let details = Command::new("codesign")
-            .arg("-dv")
-            .arg(&exe)
-            .output()
-            .unwrap();
-        let identifier = String::from_utf8_lossy(&details.stderr)
-            .lines()
-            .find_map(|line| line.strip_prefix("Identifier="))
-            .map(|identifier| CString::new(identifier).unwrap());
-        Signature {
-            entitled,
-            identifier,
-        }
-    })
-}
-
-/// Returns whether this binary holds the test entitlements. With `XPC_ENTITLEMENT_TESTS` set, a
-/// binary without them fails instead.
-fn entitled() -> bool {
-    let entitled = signature().entitled;
+#[track_caller]
+fn assert_entitled() {
+    static ENTITLED: OnceLock<bool> = OnceLock::new();
+    let entitled = *ENTITLED.get_or_init(|| {
+        let entitlements = codesign(&["-d", "--xml", "--entitlements", "-"]).stdout;
+        String::from_utf8_lossy(&entitlements).contains(&format!("{PREFIX}flag<"))
+    });
     assert!(
-        entitled || std::env::var_os("XPC_ENTITLEMENT_TESTS").is_none(),
-        "XPC_ENTITLEMENT_TESTS is set, but this binary lacks the entitlements in \
-         tests/entitlements.plist"
+        entitled,
+        "this binary lacks the entitlements in tests/entitlements.plist, so sign it as this \
+         file's documentation shows"
     );
-    entitled
+}
+
+fn identifier() -> &'static CStr {
+    static IDENTIFIER: OnceLock<CString> = OnceLock::new();
+    IDENTIFIER.get_or_init(|| {
+        let identifier = String::from_utf8(codesign(&["-dv"]).stderr)
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("Identifier=").map(str::to_owned))
+            .expect("codesign prints the identifier of a signed binary");
+        CString::new(identifier).unwrap()
+    })
 }
 
 fn key(name: &str) -> EntitlementQuery {
@@ -87,7 +77,7 @@ fn ent(check: impl Into<EntitlementCheck>) -> LightweightRequirement {
 }
 
 fn me() -> LightweightRequirement {
-    let identifier = signature().identifier.as_ref().unwrap();
+    let identifier = identifier();
     LightweightRequirement::builder()
         .signing_identifier(identifier)
         .build()
@@ -127,6 +117,7 @@ fn replying_listener() -> Listener {
 
 /// Judges this process as a service, through a connection that requires `requirement` of it.
 fn as_service(requirement: &LightweightRequirement) -> Outcome {
+    assert_entitled();
     let listener = replying_listener();
     let client = PeerConnection::endpoint_builder(&listener.endpoint())
         .peer_requirement(requirement)
@@ -143,6 +134,7 @@ fn as_service(requirement: &LightweightRequirement) -> Outcome {
 
 /// Judges this process as a client, through a listener that requires `requirement` of it.
 fn as_client(requirement: &LightweightRequirement) -> Outcome {
+    assert_entitled();
     let (tx, rx) = mpsc::channel();
     let listener = Listener::anonymous_builder()
         .peer_requirement(requirement)
@@ -198,9 +190,6 @@ fn expect_checks(cases: Vec<(EntitlementCheck, Outcome)>) {
 
 #[test]
 fn a_query_alone_requires_only_that_its_selection_exists() {
-    if !entitled() {
-        return;
-    }
     expect_checks(vec![
         (key("flag").into(), Accepted),
         (key("off").into(), Accepted),
@@ -233,9 +222,6 @@ fn a_query_alone_requires_only_that_its_selection_exists() {
 
 #[test]
 fn matches_string_requires_an_equal_string() {
-    if !entitled() {
-        return;
-    }
     expect_checks(vec![
         (key("str").matches_string(c"read-write"), Accepted),
         (
@@ -261,9 +247,6 @@ fn matches_string_requires_an_equal_string() {
 
 #[test]
 fn matches_prefix_requires_a_string_with_the_prefix() {
-    if !entitled() {
-        return;
-    }
     expect_checks(vec![
         (key("str").matches_prefix(c"read"), Accepted),
         (key("str").matches_prefix(c"read-write"), Accepted),
@@ -281,9 +264,6 @@ fn matches_prefix_requires_a_string_with_the_prefix() {
 
 #[test]
 fn matches_bool_tells_false_from_true_and_from_missing() {
-    if !entitled() {
-        return;
-    }
     expect_checks(vec![
         (key("flag").matches_bool(true), Accepted),
         (key("off").matches_bool(false), Accepted),
@@ -302,9 +282,6 @@ fn matches_bool_tells_false_from_true_and_from_missing() {
 
 #[test]
 fn matches_int_requires_an_equal_integer() {
-    if !entitled() {
-        return;
-    }
     expect_checks(vec![
         (key("int").matches_int(3), Accepted),
         (key("negative").matches_int(-5), Accepted),
@@ -321,9 +298,6 @@ fn matches_int_requires_an_equal_integer() {
 
 #[test]
 fn allows_string_requires_an_equal_string_or_list_element() {
-    if !entitled() {
-        return;
-    }
     expect_checks(vec![
         (key("str").allows_string(c"read-write"), Accepted),
         (key("list").allows_string(c"read-write"), Accepted),
@@ -339,9 +313,6 @@ fn allows_string_requires_an_equal_string_or_list_element() {
 
 #[test]
 fn allows_prefix_requires_a_string_or_list_element_with_the_prefix() {
-    if !entitled() {
-        return;
-    }
     expect_checks(vec![
         (key("str").allows_prefix(c"read"), Accepted),
         (key("str").allows_prefix(c"read-write"), Accepted),
@@ -359,9 +330,6 @@ fn allows_prefix_requires_a_string_or_list_element_with_the_prefix() {
 
 #[test]
 fn allows_int_requires_an_equal_integer_or_list_element() {
-    if !entitled() {
-        return;
-    }
     expect_checks(vec![
         (key("int").allows_int(3), Accepted),
         (key("negative").allows_int(-5), Accepted),
@@ -378,9 +346,6 @@ fn allows_int_requires_an_equal_integer_or_list_element() {
 
 #[test]
 fn is_type_requires_the_selected_type() {
-    if !entitled() {
-        return;
-    }
     expect_checks(vec![
         (key("config").is_type(EntitlementType::Dictionary), Accepted),
         (key("list").is_type(EntitlementType::Array), Accepted),
@@ -401,21 +366,20 @@ fn is_type_requires_the_selected_type() {
 
 #[test]
 fn an_entitlement_check_must_hold_beside_every_other_fact() {
-    if !entitled() {
-        return;
-    }
-    let identifier = signature().identifier.as_ref().unwrap();
-    let with = |check: EntitlementCheck, identifier: &CString| {
+    let identifier = identifier();
+    let with = |check: EntitlementCheck, identifier: &CStr| {
         LightweightRequirement::builder()
             .signing_identifier(identifier)
             .entitlement(check)
             .build()
             .unwrap()
     };
-    let other = c"com.example.other".to_owned();
     expect(&with(key("flag").matches_bool(true), identifier), Accepted);
     expect(&with(key("missing").into(), identifier), Refused);
-    expect(&with(key("flag").matches_bool(true), &other), Refused);
+    expect(
+        &with(key("flag").matches_bool(true), c"com.example.other"),
+        Refused,
+    );
 
     let every_fact = LightweightRequirement::builder()
         .signing_identifier(identifier)
@@ -445,9 +409,6 @@ fn an_entitlement_check_must_hold_beside_every_other_fact() {
 
 #[test]
 fn repeated_entitlement_checks_must_all_hold() {
-    if !entitled() {
-        return;
-    }
     let checks = |checks: Vec<EntitlementCheck>| {
         checks
             .into_iter()
@@ -470,8 +431,8 @@ fn repeated_entitlement_checks_must_all_hold() {
     expect(&checks(vec![a(), b(), missing()]), Refused);
     expect(&checks(vec![a(), key("off").matches_bool(true)]), Refused);
 
-    let identifier = signature().identifier.as_ref().unwrap();
-    let interleaved = |last: &CString| {
+    let identifier = identifier();
+    let interleaved = |last: &CStr| {
         LightweightRequirement::builder()
             .entitlement(a())
             .signing_identifier(identifier)
@@ -481,14 +442,11 @@ fn repeated_entitlement_checks_must_all_hold() {
             .unwrap()
     };
     expect(&interleaved(identifier), Accepted);
-    expect(&interleaved(&c"com.example.other".to_owned()), Refused);
+    expect(&interleaved(c"com.example.other"), Refused);
 }
 
 #[test]
 fn any_and_all_keep_entitlement_checks_inside_them() {
-    if !entitled() {
-        return;
-    }
     let a = || ent(key("a").matches_bool(true));
     let b = || ent(key("b").matches_bool(true));
     let missing = || ent(key("missing"));
@@ -541,9 +499,7 @@ fn stream_builders_take_a_requirement_with_an_entitlement_check() {
     use futures::{FutureExt, StreamExt, executor::block_on};
     use xpc::connection::stream;
 
-    if !entitled() {
-        return;
-    }
+    assert_entitled();
     let met = ent(key("flag").matches_bool(true));
     let failed = ent(key("off").matches_bool(true));
 
