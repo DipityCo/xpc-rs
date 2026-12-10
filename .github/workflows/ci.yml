@@ -56,10 +56,13 @@ jobs:
         with:
           toolchain: ${{ matrix.rust }}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace
-      - run: cargo test --workspace --all-features
-      - run: cargo test -p xpc --no-default-features
-      - run: cargo test -p xpc --no-default-features --features serde
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack
+      - run: cargo test -p libxpc-sys
+      # The symbol test checks each combination against its newest `macos-*` feature, or against
+      # macOS 11.0 with none
+      - run: cargo hack test -p xpc --feature-powerset --exclude-features default
 
   lint:
     runs-on: ubuntu-latest
@@ -77,14 +80,17 @@ jobs:
             .
             examples/counter
             crates/libxpc-sys/generate
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack
       - run: cargo fmt --all --check
       - run: cargo fmt --manifest-path examples/counter/Cargo.toml --check
       - run: cargo fmt --manifest-path crates/libxpc-sys/generate/Cargo.toml --check
       - run: cargo clippy --workspace --all-targets --target aarch64-apple-darwin
-      - run: cargo clippy -p xpc --all-targets --all-features --target aarch64-apple-darwin
-      - run: cargo clippy -p xpc --all-targets --no-default-features --target aarch64-apple-darwin
+      # Gated items cross features, such as `stream` with `macos-12`, so a helper with the wrong
+      # `cfg` shows up as unused code only in some combinations
       - run: >-
-          cargo clippy -p xpc --all-targets --no-default-features --features serde
+          cargo hack clippy -p xpc --feature-powerset --exclude-features default --all-targets
           --target aarch64-apple-darwin
       - run: >-
           cargo clippy --manifest-path examples/counter/Cargo.toml --all-targets
@@ -95,6 +101,7 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+  # `--all-features` turns on every `macos-*` feature, so this runs on the newest runner
   coverage:
     runs-on: macos-26
     steps:
@@ -105,10 +112,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-llvm-cov
+          tool: cargo-llvm-cov,cargo-hack
       - run: >-
           cargo llvm-cov -p xpc --all-features --summary-only
           --fail-under-lines 100 --fail-under-regions 100 --fail-under-functions 100
+      # The symbol test sees only the code the tests reach, so every combination must reach every
+      # line. Some combinations can't reach every region, such as a builder's `?` branches without
+      # `macos-12`, so only the run above gates regions.
+      - run: >-
+          cargo hack llvm-cov -p xpc --feature-powerset --exclude-features default --summary-only
+          --fail-under-lines 100 --fail-under-functions 100
 
   # ThreadSanitizer checks the unsafe code's thread-safety claims, which the race tests otherwise
   # check only by timing. It needs nightly and a std built with it. libxpc's timing differs between
@@ -152,7 +165,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rust-src
-      - run: cargo test --target ${{ matrix.target }} -p xpc --lib
+      - run: cargo test --target ${{ matrix.target }} -p xpc --lib --all-features
 
   # docs.rs builds with nightly, `--cfg docsrs`, every feature and each target in the crates'
   # metadata, so the `doc_cfg` path compiles only there
