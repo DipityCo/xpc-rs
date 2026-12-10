@@ -200,8 +200,37 @@ fn is_sip_protected_tells_a_test_binary_from_a_protected_file() {
     assert_peer(&protected(true), false);
 }
 
+/// Asserts that `cfprefsd`, a daemon on the system volume that replies to an empty message, meets
+/// `requirement` or fails it.
+#[track_caller]
+fn assert_system_peer(requirement: &LightweightRequirement, accepted: bool) {
+    let expected = match (own_identifier(), accepted) {
+        (None, _) => Err(io::ErrorKind::InvalidInput),
+        (Some(_), true) => Ok(None),
+        (Some(_), false) => Ok(Some(ErrorKind::PeerCodeSigningRequirement)),
+    };
+    let reply = PeerConnection::builder(c"com.apple.cfprefsd.daemon")
+        .peer_requirement(requirement)
+        .connect(|_, _| {})
+        .map_err(|error| error.kind())
+        .map(|client| {
+            client
+                .send_message_with_reply_sync(Dictionary::builder().build())
+                .err()
+                .map(|error| error.kind())
+        });
+    assert_eq!(reply, expected, "{requirement:?}");
+}
+
 #[test]
-fn volume_facts_tell_a_test_binary_from_a_system_file() {
+fn volume_facts_tell_a_test_binary_from_a_system_daemon() {
+    let operating_system = LightweightRequirement::builder()
+        .validation_category(ValidationCategory::OperatingSystem)
+        .build()
+        .unwrap();
+    assert_system_peer(&operating_system, true);
+    assert_system_peer(&identifier(OTHER), false);
+
     let system = |value| {
         LightweightRequirement::builder()
             .on_system_volume(value)
@@ -210,6 +239,8 @@ fn volume_facts_tell_a_test_binary_from_a_system_file() {
     };
     assert_peer(&system(false), true);
     assert_peer(&system(true), false);
+    assert_system_peer(&system(true), true);
+    assert_system_peer(&system(false), false);
 
     let authorized = |value| {
         LightweightRequirement::builder()
@@ -219,6 +250,8 @@ fn volume_facts_tell_a_test_binary_from_a_system_file() {
     };
     assert_peer(&authorized(false), true);
     assert_peer(&authorized(true), false);
+    assert_system_peer(&authorized(true), true);
+    assert_system_peer(&authorized(false), false);
 }
 
 #[test]

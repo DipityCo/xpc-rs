@@ -49,6 +49,12 @@ serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
 serde_json = "1"
 
+# CI signs this test's binary with `tests/entitlements.plist`, so its peer holds the entitlements
+# its checks select
+[[test]]
+name = "entitlements"
+required-features = ["macos-14-4"]
+
 [lints.rust]
 missing_docs = "warn"
 rust_2018_idioms = { level = "warn", priority = -1 }

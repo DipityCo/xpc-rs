@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.xpc-rs.a</key>
+	<true/>
+	<key>com.apple.security.xpc-rs.b</key>
+	<true/>
+	<key>com.apple.security.xpc-rs.config</key>
+	<dict>
+		<key>count</key>
+		<integer>7</integer>
+		<key>enabled</key>
+		<true/>
+		<key>mode</key>
+		<string>fast</string>
+		<key>nested</key>
+		<dict>
+			<key>level</key>
+			<string>deep</string>
+		</dict>
+	</dict>
+	<key>com.apple.security.xpc-rs.empty-list</key>
+	<array/>
+	<key>com.apple.security.xpc-rs.flag</key>
+	<true/>
+	<key>com.apple.security.xpc-rs.int</key>
+	<integer>3</integer>
+	<key>com.apple.security.xpc-rs.ints</key>
+	<array>
+		<integer>1</integer>
+		<integer>2</integer>
+	</array>
+	<key>com.apple.security.xpc-rs.list</key>
+	<array>
+		<string>read-write</string>
+		<string>admin</string>
+	</array>
+	<key>com.apple.security.xpc-rs.negative</key>
+	<integer>-5</integer>
+	<key>com.apple.security.xpc-rs.off</key>
+	<false/>
+	<key>com.apple.security.xpc-rs.str</key>
+	<string>read-write</string>
+</dict>
+</plist>

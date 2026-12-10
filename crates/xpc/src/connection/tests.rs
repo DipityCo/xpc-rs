@@ -804,19 +804,21 @@ fn own_requirement() -> Option<CString> {
 }
 
 #[cfg(feature = "macos-12")]
-/// Returns the signing identifier of this test binary, which the linker signs with its file name,
-/// or `None` when it isn't signed.
+/// Returns the signing identifier of this test binary, or `None` when it isn't signed.
 pub(super) fn own_identifier() -> Option<CString> {
-    let exe = std::env::current_exe().unwrap();
-    let signed = std::process::Command::new("codesign")
-        .arg("-d")
-        .arg(&exe)
+    let output = std::process::Command::new("codesign")
+        .arg("-dv")
+        .arg(std::env::current_exe().unwrap())
         .output()
-        .unwrap()
-        .status
-        .success();
-    let name = exe.file_name().unwrap().to_str().unwrap();
-    signed.then(|| CString::new(name).unwrap())
+        .unwrap();
+    output.status.success().then(|| {
+        let identifier = String::from_utf8(output.stderr)
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("Identifier=").map(str::to_owned))
+            .expect("codesign prints the identifier of a signed binary");
+        CString::new(identifier).unwrap()
+    })
 }
 
 /// Sends a request to `listener` on a connection that requires `requirement`, and returns the
