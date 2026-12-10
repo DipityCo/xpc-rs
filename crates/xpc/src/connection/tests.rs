@@ -190,6 +190,26 @@ fn request_and_reply() {
 }
 
 #[test]
+fn builders_without_a_requirement_connect() {
+    let listener = Listener::anonymous_builder()
+        .listen(|peer| {
+            if let Ok(peer) = peer {
+                peer.activate(|_, message| {
+                    if let Some(reply) = message.ok().and_then(Dictionary::create_reply) {
+                        reply.send();
+                    }
+                })
+                .detach();
+            }
+        })
+        .unwrap();
+    let client = PeerConnection::endpoint_builder(&listener.endpoint())
+        .connect(|_, _| {})
+        .unwrap();
+    client.send_message_with_reply_sync(message()).unwrap();
+}
+
+#[test]
 fn an_unsent_reply_interrupts_the_request() {
     let listener = Listener::start(anonymous_listener(), |peer| {
         if let Ok(peer) = peer {

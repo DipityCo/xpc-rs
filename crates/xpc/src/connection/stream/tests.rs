@@ -144,6 +144,20 @@ fn builders_reject_an_invalid_requirement() {
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 }
 
+#[test]
+fn stream_builders_without_a_requirement_connect() {
+    let mut service = Listener::anonymous_builder().listen().unwrap();
+    let client = PeerConnection::endpoint_builder(&service.endpoint())
+        .connect()
+        .unwrap();
+    let reply = client.send_message_with_reply(Dictionary::builder().build());
+
+    let mut peer = block_on(service.next()).unwrap().unwrap();
+    let request = block_on(peer.next()).unwrap().unwrap();
+    request.create_reply().unwrap().send();
+    block_on(reply).unwrap();
+}
+
 #[cfg(feature = "macos-12")]
 #[test]
 fn a_stream_listener_never_yields_a_client_that_fails_the_requirement() {
