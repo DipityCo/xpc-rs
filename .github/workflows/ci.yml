@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.plan.outputs.full == 'true' && '["macos-26", "macos-15-intel"]' || '["macos-26"]') }}
+        os: ${{ fromJSON(needs.plan.outputs.full == 'true' && '["macos-26", "macos-15", "macos-14", "macos-15-intel"]' || '["macos-26"]') }}
         rust: ${{ fromJSON(needs.plan.outputs.full == 'true' && '["1.90", "stable"]' || '["stable"]') }}
     runs-on: ${{ matrix.os }}
     steps:
@@ -63,6 +63,32 @@ jobs:
       # The symbol test checks each combination against its newest `macos-*` feature, or against
       # macOS 11.0 with none
       - run: cargo hack test -p xpc --feature-powerset --exclude-features default
+
+  # The entitlement checks need a peer that holds entitlements, so this signs the test binary with
+  # them. Without the signature, every test in that binary returns early, as in the job above.
+  entitlements:
+    name: entitlements (${{ matrix.os }})
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.plan.outputs.full == 'true' && '["macos-26", "macos-15", "macos-14"]' || '["macos-26"]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the entitlement tests
+        run: >-
+          cargo test -p xpc --features macos-14-4 --test entitlements --no-run --message-format=json
+          | jq -r 'select(.reason == "compiler-artifact" and .target.name == "entitlements"
+          and .executable != null) | "BIN=\(.executable)"' >> "$GITHUB_ENV"
+      - run: >-
+          codesign -s - -f -i xpc-entitlement-tests
+          --entitlements crates/xpc/tests/entitlements.plist "$BIN"
+      - run: '"$BIN"'
+        env:
+          XPC_ENTITLEMENT_TESTS: "1"
 
   lint:
     runs-on: ubuntu-latest

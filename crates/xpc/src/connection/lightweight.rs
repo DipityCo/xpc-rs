@@ -213,9 +213,10 @@ impl LightweightRequirementBuilder {
     /// [`Condition::OneOf`] of several. An app's signing identifier is usually its bundle
     /// identifier.
     ///
-    /// The identifier alone says nothing about who signed the peer, so pair it with a
-    /// [`team_identifier`](Self::team_identifier) or a
-    /// [`validation_category`](Self::validation_category).
+    /// Any signer can claim an identifier, so pair it with a
+    /// [`team_identifier`](Self::team_identifier) to require the publisher. A
+    /// [`validation_category`](Self::validation_category) checks how the peer was signed, such as
+    /// with any Developer ID, so it doesn't name the publisher.
     ///
     /// This sets Apple's `signing-identifier` fact. [`build`](Self::build) fails with
     /// [`LightweightRequirementError::EmptyValue`] if an identifier is empty.
