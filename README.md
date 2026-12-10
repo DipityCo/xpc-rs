@@ -23,7 +23,7 @@ The example uses the async API in `xpc::connection::stream`, which the `stream` 
 
 The `serde` feature, off by default, adds `xpc::message::serde`, which converts serde types to and from dictionaries.
 
-The `macos-*` features, off by default, enable the wrappers for libxpc APIs that releases after macOS 11.0 introduced, such as peer requirements, as [Supported macOS versions](#supported-macos-versions) describes.
+The `macos-*` features, off by default, enable the wrappers for libxpc APIs that releases after macOS 11.0 introduced, such as peer requirements, as [Supported macOS versions](#supported-macos-versions) describes. Under `macos-14-4`, `connection::LightweightRequirement` builds a lightweight code requirement from typed facts, such as the peer's team, signing identifier and entitlements, and combines requirements with `any` and `all`.
 
 A service's launchd plist must list its name under `MachServices`, or listening on it fails with `ConnectionInvalid`. The repository's `examples/` directory has a launchd service and its client. [`libxpc-sys`](https://crates.io/crates/libxpc-sys) has the raw bindings.
 

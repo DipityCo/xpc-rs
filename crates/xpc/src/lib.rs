@@ -24,7 +24,9 @@
 //! - Messages of typed XPC values: [`message`]
 //! - Peer validation by code signature, team, entitlement and credentials, through a
 //!   [`Requirement`](connection::Requirement) on the builders in both forms, behind the `macos-12`
-//!   and `macos-14-4` features
+//!   and `macos-14-4` features. Under `macos-14-4`, a
+//!   [`LightweightRequirement`](connection::LightweightRequirement) combines code-signing facts
+//!   and entitlement checks into one requirement.
 //! - Transactions that keep a service from counting as idle while it works: [`service`]
 //!
 //! ## Callbacks or streams
