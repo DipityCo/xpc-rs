@@ -1013,7 +1013,8 @@ fn a_service_that_meets_the_requirement_replies() {
 #[test]
 fn each_requirement_kind_refuses_a_service_without_it() {
     // An arm64 test binary is signed ad hoc, with no team, entitlements or Apple signature. An
-    // x86_64 one is unsigned, and libxpc rejects every kind but code signing there.
+    // x86_64 one is unsigned, and libxpc rejects every kind but code signing there, including this
+    // lightweight requirement, which names a signing fact.
     let refused = if own_identifier().is_some() {
         Ok(Some(ErrorKind::PeerCodeSigningRequirement))
     } else {

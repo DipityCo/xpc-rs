@@ -14,23 +14,56 @@ use crate::{
         tests::{own_identifier, reply_error, replying_listener},
     },
     error::ErrorKind,
-    message::Dictionary,
+    message::{Dictionary, ValueRef},
 };
 
 const OTHER: &CStr = c"com.example.other";
 
-/// Asserts that this binary's own process, as a peer, meets `requirement` or fails it. libxpc
-/// rejects every lightweight requirement in an unsigned process.
+/// Facts that need the process that sets a requirement to have a code signature.
+const SIGNING_FACTS: [&CStr; 4] = [
+    c"signing-identifier",
+    c"team-identifier",
+    c"cdhash",
+    c"validation-category",
+];
+
+/// Returns whether `value` names a signing fact, at any depth.
+fn names_signing_fact(value: ValueRef<'_>) -> bool {
+    match value {
+        ValueRef::Dictionary(dict) => dict
+            .iter()
+            .any(|(key, value)| SIGNING_FACTS.contains(&key) || names_signing_fact(value)),
+        ValueRef::Array(array) => array.iter().any(names_signing_fact),
+        _ => false,
+    }
+}
+
+/// Returns what setting `requirement` and sending to a peer yields when the peer meets it or not.
+///
+/// libxpc checks a requirement against this process when it's set, and rejects it once the check
+/// reaches a signing fact this unsigned process can't supply. Where that happens depends on the
+/// order libxpc evaluates facts in, so a requirement that mixes signing facts with others keeps
+/// every other fact true of this process, and the check always reaches the signing fact.
+fn expected(
+    requirement: &LightweightRequirement,
+    accepted: bool,
+) -> Result<Option<ErrorKind>, io::ErrorKind> {
+    if own_identifier().is_none() && names_signing_fact(ValueRef::Dictionary(requirement.as_ref()))
+    {
+        Err(io::ErrorKind::InvalidInput)
+    } else if accepted {
+        Ok(None)
+    } else {
+        Ok(Some(ErrorKind::PeerCodeSigningRequirement))
+    }
+}
+
+/// Asserts that this binary's own process, as a peer, meets `requirement` or fails it.
 #[track_caller]
 fn assert_peer(requirement: &LightweightRequirement, accepted: bool) {
-    let expected = match (own_identifier(), accepted) {
-        (None, _) => Err(io::ErrorKind::InvalidInput),
-        (Some(_), true) => Ok(None),
-        (Some(_), false) => Ok(Some(ErrorKind::PeerCodeSigningRequirement)),
-    };
     assert_eq!(
         reply_error(&replying_listener(), requirement.into()),
-        expected,
+        expected(requirement, accepted),
         "{requirement:?}"
     );
 }
@@ -150,30 +183,31 @@ fn validation_category_refuses_a_peer_in_another_category() {
 
 #[test]
 fn cdhash_accepts_only_the_peers_own() {
-    let Some(own) = own_cdhash() else {
-        return;
-    };
-    let mut wrong = own.clone();
-    wrong[0] ^= 0xff;
-    let another = vec![0_u8; own.len()];
-
     let hash = |hash: &[u8]| {
         LightweightRequirement::builder()
             .cdhash(hash)
             .build()
             .unwrap()
     };
-    assert_peer(&hash(&own), true);
-    assert_peer(&hash(&wrong), false);
-
     let list = |hashes| {
         LightweightRequirement::builder()
             .cdhash(Condition::OneOf(hashes))
             .build()
             .unwrap()
     };
-    assert_peer(&list(vec![&wrong[..], &own[..]]), true);
-    assert_peer(&list(vec![&wrong[..], &another[..]]), false);
+    if let Some(own) = own_cdhash() {
+        let mut wrong = own.clone();
+        wrong[0] ^= 0xff;
+        let another = vec![0_u8; own.len()];
+        assert_peer(&hash(&own), true);
+        assert_peer(&hash(&wrong), false);
+        assert_peer(&list(vec![&wrong[..], &own[..]]), true);
+        assert_peer(&list(vec![&wrong[..], &another[..]]), false);
+    } else {
+        // An unsigned process has no hash, and libxpc rejects any cdhash requirement it sets
+        assert_peer(&hash(&[0; 20]), false);
+        assert_peer(&list(vec![&[0; 20][..], &[1; 20][..]]), false);
+    }
 }
 
 #[test]
@@ -204,11 +238,6 @@ fn is_sip_protected_tells_a_test_binary_from_a_protected_file() {
 /// `requirement` or fails it.
 #[track_caller]
 fn assert_system_peer(requirement: &LightweightRequirement, accepted: bool) {
-    let expected = match (own_identifier(), accepted) {
-        (None, _) => Err(io::ErrorKind::InvalidInput),
-        (Some(_), true) => Ok(None),
-        (Some(_), false) => Ok(Some(ErrorKind::PeerCodeSigningRequirement)),
-    };
     let reply = PeerConnection::builder(c"com.apple.cfprefsd.daemon")
         .peer_requirement(requirement)
         .connect(|_, _| {})
@@ -219,7 +248,7 @@ fn assert_system_peer(requirement: &LightweightRequirement, accepted: bool) {
                 .err()
                 .map(|error| error.kind())
         });
-    assert_eq!(reply, expected, "{requirement:?}");
+    assert_eq!(reply, expected(requirement, accepted), "{requirement:?}");
 }
 
 #[test]
@@ -256,12 +285,22 @@ fn volume_facts_tell_a_test_binary_from_a_system_daemon() {
 
 #[test]
 fn a_peer_must_match_every_fact_in_a_builder() {
-    let own = own();
+    let with_identifier = |identifier: &CStr| {
+        LightweightRequirement::builder()
+            .signing_identifier(identifier)
+            .is_init_proc(false)
+            .is_sip_protected(false)
+            .build()
+            .unwrap()
+    };
+    assert_peer(&with_identifier(&own()), true);
+    assert_peer(&with_identifier(OTHER), false);
+
     let with_init = |value| {
         LightweightRequirement::builder()
-            .signing_identifier(&own)
             .is_init_proc(value)
             .is_sip_protected(false)
+            .on_system_volume(false)
             .build()
             .unwrap()
     };
@@ -327,19 +366,29 @@ fn nested_combinations_keep_their_grouping() {
 #[test]
 fn a_repeated_fact_requires_every_condition() {
     let own = own();
-    let twice = |first: &CStr, second: &CStr, init| {
+    let twice = |first: &CStr, second: &CStr| {
         LightweightRequirement::builder()
             .signing_identifier(first)
-            .is_init_proc(init)
+            .is_init_proc(false)
             .signing_identifier(second)
             .build()
             .unwrap()
     };
-    assert_peer(&twice(&own, &own, false), true);
-    assert_peer(&twice(&own, OTHER, false), false);
-    assert_peer(&twice(OTHER, &own, false), false);
+    assert_peer(&twice(&own, &own), true);
+    assert_peer(&twice(&own, OTHER), false);
+    assert_peer(&twice(OTHER, &own), false);
+
     // The fact beside the repeated one still applies
-    assert_peer(&twice(&own, &own, true), false);
+    let init = |value| {
+        LightweightRequirement::builder()
+            .is_sip_protected(false)
+            .is_init_proc(value)
+            .is_sip_protected(false)
+            .build()
+            .unwrap()
+    };
+    assert_peer(&init(false), true);
+    assert_peer(&init(true), false);
 
     let narrowed = LightweightRequirement::builder()
         .signing_identifier(Condition::OneOf(vec![OTHER, &own]))
@@ -393,10 +442,14 @@ fn listener_accepts(requirement: &LightweightRequirement) -> bool {
 
 #[test]
 fn a_listener_checks_its_clients_against_a_typed_requirement() {
-    if own_identifier().is_none() {
-        return;
-    }
-    let (met, failed) = met_and_failed();
+    // Process facts, which libxpc accepts in an unsigned process too
+    let init = |value| {
+        LightweightRequirement::builder()
+            .is_init_proc(value)
+            .build()
+            .unwrap()
+    };
+    let (met, failed) = (init(false), init(true));
     assert!(listener_accepts(&met));
     assert!(!listener_accepts(&failed));
     assert!(listener_accepts(

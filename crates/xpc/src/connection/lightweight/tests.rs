@@ -3,7 +3,11 @@
 
 mod peers;
 
-use std::{collections::HashSet, error::Error, ffi::CString};
+use std::{
+    collections::HashSet,
+    error::Error,
+    ffi::{CStr, CString},
+};
 
 use super::{
     Condition, EntitlementCheck, EntitlementQuery, EntitlementType, LightweightRequirement,
@@ -20,7 +24,7 @@ fn fact(requirement: &LightweightRequirement) -> &Dictionary {
     requirement.as_ref()
 }
 
-fn identifier(identifier: &std::ffi::CStr) -> LightweightRequirement {
+fn identifier(identifier: &CStr) -> LightweightRequirement {
     LightweightRequirement::builder()
         .signing_identifier(identifier)
         .build()
@@ -76,10 +80,13 @@ fn each_fact_encodes_a_plain_value() {
         .build();
     assert_eq!(fact(&requirement), &*expected);
 
-    assert_eq!(expected.get_string(c"team-identifier"), Some(c"8XCUU22SN2"));
-    assert_eq!(expected.get_int64(c"validation-category"), Some(6));
-    assert_eq!(expected.get_data(c"cdhash"), Some(&hash[..]));
-    assert_eq!(expected.get_bool(c"is-init-proc"), Some(false));
+    assert_eq!(
+        expected.get_as::<&CStr>(c"team-identifier"),
+        Some(c"8XCUU22SN2")
+    );
+    assert_eq!(expected.get_as::<i64>(c"validation-category"), Some(6));
+    assert_eq!(expected.get_as::<&[u8]>(c"cdhash"), Some(&hash[..]));
+    assert_eq!(expected.get_as::<bool>(c"is-init-proc"), Some(false));
 }
 
 #[test]
@@ -89,7 +96,7 @@ fn a_hash_array_converts_into_a_condition() {
     let from_slice = LightweightRequirement::builder().cdhash(&hash[..]).build();
     assert_eq!(from_array, from_slice);
     assert_eq!(
-        fact(&from_array.unwrap()).get_data(c"cdhash"),
+        fact(&from_array.unwrap()).get_as::<&[u8]>(c"cdhash"),
         Some(&hash[..])
     );
 }
@@ -114,12 +121,12 @@ fn owned_strings_and_hashes_convert_into_a_condition() {
     let expected = from_owned.unwrap();
     let expected = fact(&expected);
     assert_eq!(expected.len(), 3);
-    assert_eq!(expected.get_string(c"team-identifier"), Some(&*team));
+    assert_eq!(expected.get_as::<&CStr>(c"team-identifier"), Some(&*team));
     assert_eq!(
-        expected.get_string(c"signing-identifier"),
+        expected.get_as::<&CStr>(c"signing-identifier"),
         Some(&*identifier)
     );
-    assert_eq!(expected.get_data(c"cdhash"), Some(&hash[..]));
+    assert_eq!(expected.get_as::<&[u8]>(c"cdhash"), Some(&hash[..]));
 }
 
 #[test]
@@ -172,7 +179,7 @@ fn validation_categories_have_apples_values() {
             .build()
             .unwrap();
         assert_eq!(
-            fact(&requirement).get_int64(c"validation-category"),
+            fact(&requirement).get_as::<i64>(c"validation-category"),
             Some(value),
             "{category:?}"
         );
@@ -220,7 +227,7 @@ fn combinations_keep_each_inputs_grouping() {
         identifier(c"com.example.b"),
         identifier(c"com.example.c"),
     );
-    let fact_of = |identifier: &std::ffi::CStr| {
+    let fact_of = |identifier: &CStr| {
         Dictionary::builder()
             .insert(c"signing-identifier", identifier)
             .build()
@@ -302,7 +309,7 @@ fn a_repeated_fact_keeps_every_condition() {
         .build()
         .unwrap();
 
-    let team = |team: &std::ffi::CStr| {
+    let team = |team: &CStr| {
         Dictionary::builder()
             .insert(c"team-identifier", team)
             .build()
@@ -658,7 +665,10 @@ fn builders_and_conditions_clone_and_print() {
     let builder = LightweightRequirement::builder().team_identifier(c"A");
     let copy = builder.clone().team_identifier(c"B").build().unwrap();
     let original = builder.build().unwrap();
-    assert_eq!(fact(&original).get_string(c"team-identifier"), Some(c"A"));
+    assert_eq!(
+        fact(&original).get_as::<&CStr>(c"team-identifier"),
+        Some(c"A")
+    );
     assert!(fact(&copy).contains_key(c"$and-array"));
     assert!(format!("{original:?}").contains("team-identifier"));
     assert!(format!("{:?}", LightweightRequirement::builder()).contains("facts"));
