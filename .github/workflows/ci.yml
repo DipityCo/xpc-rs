@@ -167,6 +167,27 @@ jobs:
           components: rust-src
       - run: cargo test --target ${{ matrix.target }} -p xpc --lib --all-features
 
+  # A published crate's doctests build from its packaged files, so a path that reaches outside the
+  # package, such as an `include_str!` of a workspace file, fails here. The packaged libxpc-sys
+  # replaces the registry's, so the job works before a new libxpc-sys is published.
+  package:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo package --workspace --no-verify --target-dir "$RUNNER_TEMP/package"
+      - name: Extract the packages
+        run: |
+          mkdir "$RUNNER_TEMP/crates"
+          for crate in "$RUNNER_TEMP"/package/package/*.crate; do
+            tar xzf "$crate" -C "$RUNNER_TEMP/crates"
+          done
+      - name: Run xpc's doctests from its package
+        run: |
+          cd "$RUNNER_TEMP"/crates/xpc-*/
+          sys=$(echo "$RUNNER_TEMP"/crates/libxpc-sys-*)
+          cargo test --doc --all-features --config "patch.crates-io.libxpc-sys.path = \"$sys\""
+
   # docs.rs builds with nightly, `--cfg docsrs`, every feature and each target in the crates'
   # metadata, so the `doc_cfg` path compiles only there
   docs-rs:
@@ -216,7 +237,7 @@ jobs:
   # The one required check. It passes when every job passed or was skipped for this run.
   ci:
     if: always()
-    needs: [plan, test, lint, coverage, thread-sanitizer, docs-rs, bindings]
+    needs: [plan, test, lint, coverage, thread-sanitizer, package, docs-rs, bindings]
     runs-on: ubuntu-latest
     steps:
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
