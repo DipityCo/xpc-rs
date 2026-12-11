@@ -6,4 +6,4 @@ Item docs come from the SDK headers. Generated notes may add an item's macOS ava
 
 For a safe API, use [`xpc`](https://crates.io/crates/xpc).
 
-Licensed under MPL-2.0.
+Licensed under either of Apache License, Version 2.0 or MIT license at your option. The item docs taken from the SDK headers are Apple's copyright and come under the Xcode license.

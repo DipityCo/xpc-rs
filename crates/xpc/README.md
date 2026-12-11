@@ -30,4 +30,4 @@ A feature sets the oldest macOS the build targets, and the crate may use that re
 
 A test lists the libxpc symbols its own binary imports and fails if the SDK headers date one later than the newest enabled feature's release, or later than macOS 11.0 when no feature is on.
 
-Licensed under MPL-2.0.
+Licensed under either of Apache License, Version 2.0 or MIT license at your option.
