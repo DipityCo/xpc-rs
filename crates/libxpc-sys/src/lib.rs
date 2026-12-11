@@ -19,8 +19,7 @@
 //!
 //! A rich error written to an `error_out` parameter is a new reference, which the caller releases.
 //! Every symbol is linked strongly, so a binary that uses an item newer than the macOS it runs on
-//! fails to launch. No feature gates the newer items, because a declaration adds no import until
-//! something calls it.
+//! fails to launch.
 //!
 //! ## Blocks
 //!
