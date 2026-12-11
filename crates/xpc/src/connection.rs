@@ -980,8 +980,8 @@ impl PeerConnectionBuilder<'_> {
     /// # Errors
     ///
     /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc rejects the requirement, such as
-    /// a code-signing requirement it can't parse, or a [`Requirement`] of another kind in an
-    /// unsigned process.
+    /// a code-signing requirement it can't parse, or a [`Requirement`] that needs a code signature
+    /// in an unsigned process.
     ///
     /// # Aborts
     ///
@@ -1038,8 +1038,8 @@ impl EndpointConnectionBuilder<'_> {
     /// # Errors
     ///
     /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc rejects the requirement, such as
-    /// a code-signing requirement it can't parse, or a [`Requirement`] of another kind in an
-    /// unsigned process.
+    /// a code-signing requirement it can't parse, or a [`Requirement`] that needs a code signature
+    /// in an unsigned process.
     ///
     /// # Aborts
     ///
@@ -1102,8 +1102,8 @@ impl ListenerBuilder<'_> {
     /// # Errors
     ///
     /// Returns an [`io::ErrorKind::InvalidInput`] error when libxpc rejects the requirement, such as
-    /// a code-signing requirement it can't parse, or a [`Requirement`] of another kind in an
-    /// unsigned process.
+    /// a code-signing requirement it can't parse, or a [`Requirement`] that needs a code signature
+    /// in an unsigned process.
     ///
     /// # Aborts
     ///

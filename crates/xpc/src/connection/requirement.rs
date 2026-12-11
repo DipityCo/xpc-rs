@@ -27,9 +27,16 @@ use crate::message::Dictionary;
 ///
 /// Every kind except a code-signing requirement needs this process to have a code signature, even
 /// an ad hoc one. In an unsigned process libxpc rejects them, and the builder returns an
-/// [`InvalidInput`](std::io::ErrorKind::InvalidInput) error. The linker signs Apple silicon
-/// binaries ad hoc but leaves Intel binaries unsigned, so an Intel build needs `codesign -s -` or a
-/// real signature.
+/// [`InvalidInput`](std::io::ErrorKind::InvalidInput) error.
+///
+/// A lightweight requirement is the exception. libxpc checks it against this process when it's
+/// set, and rejects it only if the check reaches a signing fact, such as the signing identifier,
+/// team, cdhash or validation category. So a requirement made only of process and volume facts
+/// works in an unsigned process. One that mixes both kinds can go either way, because the check
+/// stops at the first fact this process fails.
+///
+/// The linker signs Apple silicon binaries ad hoc but leaves Intel binaries unsigned, so an Intel
+/// build needs `codesign -s -` or a real signature.
 ///
 /// # Examples
 ///
