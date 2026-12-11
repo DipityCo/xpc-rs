@@ -69,7 +69,7 @@ fn key(name: &str) -> EntitlementQuery {
     EntitlementQuery::key(&CString::new(format!("{PREFIX}{name}")).unwrap())
 }
 
-fn ent(check: impl Into<EntitlementCheck>) -> LightweightRequirement {
+fn ent(check: EntitlementCheck) -> LightweightRequirement {
     LightweightRequirement::builder()
         .entitlement(check)
         .build()
@@ -189,34 +189,34 @@ fn expect_checks(cases: Vec<(EntitlementCheck, Outcome)>) {
 }
 
 #[test]
-fn a_query_alone_requires_only_that_its_selection_exists() {
+fn exists_requires_only_that_its_selection_exists() {
     expect_checks(vec![
-        (key("flag").into(), Accepted),
-        (key("off").into(), Accepted),
-        (key("str").into(), Accepted),
-        (key("list").into(), Accepted),
-        (key("empty-list").into(), Accepted),
-        (key("int").into(), Accepted),
-        (key("config").into(), Accepted),
-        (key("config").select_key(c"mode").into(), Accepted),
+        (key("flag").exists(), Accepted),
+        (key("off").exists(), Accepted),
+        (key("str").exists(), Accepted),
+        (key("list").exists(), Accepted),
+        (key("empty-list").exists(), Accepted),
+        (key("int").exists(), Accepted),
+        (key("config").exists(), Accepted),
+        (key("config").select_key(c"mode").exists(), Accepted),
         (
             key("config")
                 .select_key(c"nested")
                 .select_key(c"level")
-                .into(),
+                .exists(),
             Accepted,
         ),
-        (key("missing").into(), Refused),
-        (key("config").select_key(c"missing").into(), Refused),
+        (key("missing").exists(), Refused),
+        (key("config").select_key(c"missing").exists(), Refused),
         (
             key("config")
                 .select_key(c"nested")
                 .select_key(c"missing")
-                .into(),
+                .exists(),
             Refused,
         ),
-        (key("str").select_key(c"mode").into(), Refused),
-        (key("list").select_key(c"admin").into(), Refused),
+        (key("str").select_key(c"mode").exists(), Refused),
+        (key("list").select_key(c"admin").exists(), Refused),
     ]);
 }
 
@@ -375,7 +375,7 @@ fn an_entitlement_check_must_hold_beside_every_other_fact() {
             .unwrap()
     };
     expect(&with(key("flag").matches_bool(true), identifier), Accepted);
-    expect(&with(key("missing").into(), identifier), Refused);
+    expect(&with(key("missing").exists(), identifier), Refused);
     expect(
         &with(key("flag").matches_bool(true), c"com.example.other"),
         Refused,
@@ -420,7 +420,7 @@ fn repeated_entitlement_checks_must_all_hold() {
     };
     let a = || key("a").matches_bool(true);
     let b = || key("b").matches_bool(true);
-    let missing = || key("missing").into();
+    let missing = || key("missing").exists();
     expect(&checks(vec![a(), b()]), Accepted);
     expect(
         &checks(vec![a(), b(), key("str").matches_prefix(c"read")]),
@@ -449,7 +449,7 @@ fn repeated_entitlement_checks_must_all_hold() {
 fn any_and_all_keep_entitlement_checks_inside_them() {
     let a = || ent(key("a").matches_bool(true));
     let b = || ent(key("b").matches_bool(true));
-    let missing = || ent(key("missing"));
+    let missing = || ent(key("missing").exists());
     let all = |requirements: Vec<LightweightRequirement>| {
         LightweightRequirement::all(requirements).unwrap()
     };
@@ -476,7 +476,7 @@ fn any_and_all_keep_entitlement_checks_inside_them() {
 
     let repeated = LightweightRequirement::builder()
         .entitlement(key("a").matches_bool(true))
-        .entitlement(key("missing"))
+        .entitlement(key("missing").exists())
         .build()
         .unwrap();
     expect(&any(vec![repeated.clone(), me()]), Accepted);

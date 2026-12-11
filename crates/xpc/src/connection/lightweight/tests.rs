@@ -38,8 +38,8 @@ fn and(dict: &Dictionary) -> Retained<Array> {
 }
 
 /// Returns the `$query` array of `check`.
-fn query(check: impl Into<EntitlementCheck>) -> Retained<Array> {
-    check.into().encode().unwrap()
+fn query(check: EntitlementCheck) -> Retained<Array> {
+    check.encode().unwrap()
 }
 
 fn operation<V: crate::message::ToValue<Error = std::convert::Infallible>>(
@@ -421,8 +421,9 @@ fn a_query_encodes_its_operations_in_order() {
 
 #[test]
 fn an_existence_check_and_a_value_check_encode_differently() {
-    let exists = EntitlementQuery::key(c"com.example.access");
-    let granted = exists.clone().matches_bool(true);
+    let access = EntitlementQuery::key(c"com.example.access");
+    let exists = access.clone().exists();
+    let granted = access.matches_bool(true);
 
     let select = operation(1, c"com.example.access");
     assert_eq!(
@@ -436,8 +437,8 @@ fn an_existence_check_and_a_value_check_encode_differently() {
             .push(operation(5, true))
             .build()
     );
-    assert_ne!(EntitlementCheck::from(exists.clone()), granted);
-    assert_ne!(exists, EntitlementQuery::key(c"com.example.other"));
+    assert_ne!(exists, granted);
+    assert_ne!(exists, EntitlementQuery::key(c"com.example.other").exists());
 }
 
 #[test]
@@ -460,7 +461,7 @@ fn the_builder_encodes_a_check_under_the_entitlements_fact() {
     assert_eq!(fact(&requirement), &*expected);
 
     let exists = LightweightRequirement::builder()
-        .entitlement(EntitlementQuery::key(c"com.example.helper-access"))
+        .entitlement(EntitlementQuery::key(c"com.example.helper-access").exists())
         .build()
         .unwrap();
     let steps = Array::builder()
@@ -478,7 +479,7 @@ fn the_builder_encodes_a_check_under_the_entitlements_fact() {
 #[test]
 fn two_checks_in_one_builder_keep_both_queries() {
     let requirement = LightweightRequirement::builder()
-        .entitlement(EntitlementQuery::key(c"com.example.first"))
+        .entitlement(EntitlementQuery::key(c"com.example.first").exists())
         .entitlement(EntitlementQuery::key(c"com.example.second").matches_int(2))
         .build()
         .unwrap();

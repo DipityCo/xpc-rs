@@ -322,7 +322,7 @@ impl LightweightRequirementBuilder {
     ///
     /// // The entitlement exists with any value, `false` included
     /// let _exists = LightweightRequirement::builder()
-    ///     .entitlement(EntitlementQuery::key(c"com.example.access"))
+    ///     .entitlement(EntitlementQuery::key(c"com.example.access").exists())
     ///     .build()?;
     ///
     /// // The entitlement is the Boolean `true`
@@ -335,11 +335,7 @@ impl LightweightRequirementBuilder {
     /// This sets Apple's `entitlements` fact to a `$query` operator. [`build`](Self::build) fails
     /// with [`LightweightRequirementError::EmptyValue`] if the check holds an empty prefix.
     #[inline]
-    pub fn entitlement(self, check: impl Into<EntitlementCheck>) -> Self {
-        self.entitlement_check(&check.into())
-    }
-
-    fn entitlement_check(mut self, check: &EntitlementCheck) -> Self {
+    pub fn entitlement(mut self, check: EntitlementCheck) -> Self {
         match check.encode() {
             Ok(query) => {
                 let query = Dictionary::builder().insert(c"$query", query).build();
@@ -505,9 +501,8 @@ pub enum ValidationCategory {
 ///
 /// A query starts at a [`key`](Self::key) of the entitlements, and
 /// [`select_key`](Self::select_key) steps further into a dictionary value. A method that tests the value ends the query and returns an
-/// [`EntitlementCheck`]. A query converts into a check without one, and that check passes when
-/// every selection finds its target, whatever the value there. So a query on its own checks that
-/// an entitlement exists, even with the value `false`.
+/// [`EntitlementCheck`]. [`exists`](Self::exists) ends it without a test, so its check passes
+/// when every selection finds its target, whatever the value there, even `false`.
 ///
 /// A selection that finds nothing fails the check, which denies the peer.
 ///
@@ -556,6 +551,15 @@ impl EntitlementQuery {
     #[inline]
     pub fn select_key(self, key: &CStr) -> Self {
         self.then(1, Parameter::String(key.to_owned()))
+    }
+
+    /// Requires only that every selection finds its target, whatever the value there. An
+    /// entitlement with the value `false` passes.
+    #[inline]
+    pub fn exists(self) -> EntitlementCheck {
+        EntitlementCheck {
+            operations: self.operations,
+        }
     }
 
     /// Requires the selected value to be a string equal to `value`.
@@ -620,15 +624,15 @@ impl EntitlementQuery {
     }
 
     fn check(self, code: i64, parameter: Parameter) -> EntitlementCheck {
-        self.then(code, parameter).into()
+        self.then(code, parameter).exists()
     }
 }
 
 /// A finished entitlement query, for
 /// [`LightweightRequirementBuilder::entitlement`].
 ///
-/// An [`EntitlementQuery`] method that tests the selected value returns one. A query also converts
-/// into one that checks only that the selected entitlement exists.
+/// An [`EntitlementQuery`] method that tests the selected value returns one, and
+/// [`EntitlementQuery::exists`] returns one that checks only that the selection exists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use = "a check does nothing until a requirement builder takes it"]
 pub struct EntitlementCheck {
@@ -638,33 +642,24 @@ pub struct EntitlementCheck {
 impl EntitlementCheck {
     /// Returns the value of Apple's `$query` operator, an array with one `[code, parameter]`
     /// array for each operation.
-    fn encode(&self) -> Result<Retained<Array>, LightweightRequirementError> {
+    fn encode(self) -> Result<Retained<Array>, LightweightRequirementError> {
         let mut query = Array::builder();
-        for Operation { code, parameter } in &self.operations {
+        for Operation { code, parameter } in self.operations {
             // An empty prefix matches every string, so it fails closed like an empty identifier
             if matches!(code, 4 | 8)
-                && matches!(parameter, Parameter::String(value) if value.is_empty())
+                && matches!(&parameter, Parameter::String(value) if value.is_empty())
             {
                 return Err(LightweightRequirementError::EmptyValue);
             }
-            let operation = Array::builder().push(*code);
+            let operation = Array::builder().push(code);
             let operation = match parameter {
-                Parameter::String(value) => operation.push(value),
-                Parameter::Int(value) => operation.push(*value),
-                Parameter::Bool(value) => operation.push(*value),
+                Parameter::String(value) => operation.push(&value),
+                Parameter::Int(value) => operation.push(value),
+                Parameter::Bool(value) => operation.push(value),
             };
             query = query.push(operation.build());
         }
         Ok(query.build())
-    }
-}
-
-impl From<EntitlementQuery> for EntitlementCheck {
-    #[inline]
-    fn from(query: EntitlementQuery) -> Self {
-        Self {
-            operations: query.operations,
-        }
     }
 }
 
