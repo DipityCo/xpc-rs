@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/DipityCo/xpc-rs/compare/xpc-v0.1.0...xpc-v0.2.0) - 2026-12-12
+
+### Added
+
+- add typed lightweight code requirements
+- read messages as Rust values with generic get_as and try_get_as
+- [**breaking**] gate libxpc APIs newer than macOS 11 behind macos-* features
+- build messages from Rust values with generic insert and push
+- add a transaction guard that keeps a service from counting as idle
+- serialize untyped values and give XPC types serde forms
+- convert serde types to and from XPC dictionaries
+
+### Other
+
+- read requirement facts with get_as
+- make entitlement existence checks explicit
+- run the entitlement tests only when named
+- check entitlement enforcement against a signed peer in CI
+- use the xpc README as the repository README
+- relicense under MIT OR Apache-2.0
+- test, cover and lint every combination of xpc's features
+- read serde scalars without deserialize_any
+- read the peer's PID once in pid()
+- return xpc_retain's result from Retained::retain
+- drop futures' macros from the test dependencies
+- show how to amend a built dictionary
+
 ## [0.1.0](https://github.com/DipityCo/xpc-rs/releases/tag/xpc-v0.1.0) - 2026-12-06
 
 ### Added
