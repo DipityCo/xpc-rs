@@ -1,6 +1,6 @@
 [package]
 name            = "xpc"
-version         = "0.1.0"
+version         = "0.2.0"
 authors         = { workspace = true }
 edition         = { workspace = true }
 rust-version    = { workspace = true }
@@ -35,7 +35,7 @@ macos-14-4 = ["macos-12"]
 [dependencies]
 futures-channel = { version = "0.3", optional = true }
 futures-core = { version = "0.3", optional = true }
-libxpc-sys = { path = "../libxpc-sys", version = "0.1" }
+libxpc-sys = { path = "../libxpc-sys", version = "0.2" }
 serde_core = { version = "1.0.220", optional = true }
 
 # Never built. It keeps a dependent's serde at 1.0.220 or later, whose traits are serde_core's.
