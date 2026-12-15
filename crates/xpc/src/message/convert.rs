@@ -7,11 +7,10 @@ use std::{
 };
 
 use libxpc_sys::{
-    XPC_ARRAY_APPEND, xpc_array_append_value, xpc_array_set_bool, xpc_array_set_data,
-    xpc_array_set_double, xpc_array_set_int64, xpc_array_set_string, xpc_array_set_uint64,
-    xpc_dictionary_set_bool, xpc_dictionary_set_data, xpc_dictionary_set_double,
-    xpc_dictionary_set_int64, xpc_dictionary_set_string, xpc_dictionary_set_uint64,
-    xpc_dictionary_set_value,
+    XPC_ARRAY_APPEND, xpc_array_append_value, xpc_array_set_bool, xpc_array_set_double,
+    xpc_array_set_int64, xpc_array_set_string, xpc_array_set_uint64, xpc_dictionary_set_bool,
+    xpc_dictionary_set_double, xpc_dictionary_set_int64, xpc_dictionary_set_string,
+    xpc_dictionary_set_uint64, xpc_dictionary_set_value,
 };
 
 use crate::{
@@ -412,19 +411,10 @@ impl Slot<'_> {
         }
     }
 
+    /// Inserts through [`Data::new`], which caches the bytes' pointer before the data is shared.
     #[inline]
     fn data(self, value: &[u8]) {
-        let (bytes, len) = (value.as_ptr().cast(), value.len());
-        match self {
-            // SAFETY: The slot has the live dictionary to itself, and libxpc copies `len` bytes
-            Self::Entry { dict, key } => unsafe {
-                xpc_dictionary_set_data(dict.as_ptr(), key.as_ptr(), bytes, len);
-            },
-            // SAFETY: The slot has the live array to itself, and libxpc copies `len` bytes
-            Self::Append { array } => unsafe {
-                xpc_array_set_data(array.as_ptr(), XPC_ARRAY_APPEND, bytes, len);
-            },
-        }
+        self.object(Data::new(value).as_object());
     }
 
     #[inline]

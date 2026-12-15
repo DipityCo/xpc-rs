@@ -57,7 +57,8 @@ pub(crate) fn debug_assert_is<T: XpcObject>(obj: &Object) {
 ///
 /// It's [`Send`] and [`Sync`], so it can move to another thread or be shared with one. A built
 /// object doesn't change, because only a builder inserts, and the builder owns its object until
-/// `build` returns it.
+/// `build` returns it. [`Data`](crate::message::Data#sharing-between-threads) covers the one
+/// libxpc quirk this guarantee works around.
 ///
 /// # Examples
 ///
@@ -102,6 +103,9 @@ impl<T: XpcObject> Retained<T> {
     ///
     /// - `ptr` is a live XPC object of type `T`.
     /// - The caller gives up one retain on it.
+    /// - Every data object in it, nested ones included, gets its bytes read before another
+    ///   thread can reach it, and whatever hands the object to another thread synchronizes with
+    ///   that read. [`Data`](crate::message::Data#sharing-between-threads) explains why.
     /// - While this crate holds a reference to the object, calls through other pointers to it
     ///   follow the rules [`as_ptr`](crate::object::Object::as_ptr) describes.
     ///
@@ -280,11 +284,21 @@ macro_rules! xpc_object {
 
         impl $crate::rc::XpcObject for $name {}
 
-        // SAFETY: libxpc objects allow concurrent reads, and libxpc's connection calls are safe
-        // from several threads. A `&$name` to any other type only reads. The builders are the only
-        // code that inserts, and each owns the sole reference until `build` hands it out. A
-        // received message's reply state is the one shared state that changes. Sending the
-        // message and `Dictionary::create_reply` change it, and both take `Dictionary::lock`.
+        // SAFETY: Apple doesn't document thread safety for XPC objects, so this rests on how
+        // libxpc behaves. Its read paths store only atomically or the value already there, with
+        // one exception. `_xpc_data_map` caches a data object's bytes' pointer and a flag on the
+        // first read, without synchronizing, and the data getters, `xpc_equal` and
+        // `xpc_copy_description` reach it. Safe code never makes that first read on a shared
+        // object, because the crate reads the bytes wherever data is created. `Data::new` and the
+        // builders read them before handing data out. A lookup on a received message unpacks a
+        // fresh copy of the value, which `Dictionary::get_object` and `Dictionary::apply` read
+        // before returning it, and `Dictionary::copy` reads the copy. A received message holds no
+        // data objects until a lookup unpacks one. `Retained::from_raw` and `Object::from_ptr`
+        // require the same read before another thread can reach the object. libxpc's connection
+        // calls are safe from several threads. A `&$name` to any other type only reads. The builders are the only code that inserts, and
+        // each owns the sole reference until `build` hands it out. A received message's reply
+        // state is the one shared state that changes. Sending the message and
+        // `Dictionary::create_reply` change it, and both take `Dictionary::lock`.
         unsafe impl Sync for $name {}
 
         impl AsRef<$name> for $name {

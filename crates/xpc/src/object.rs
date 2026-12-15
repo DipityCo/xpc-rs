@@ -68,6 +68,9 @@ impl Object {
     /// # Safety
     ///
     /// - `ptr` is a live XPC object that stays alive for `'a`.
+    /// - Every data object in it, nested ones included, gets its bytes read before another
+    ///   thread can reach it, and whatever hands the object to another thread synchronizes with
+    ///   that read. [`Data`](crate::message::Data#sharing-between-threads) explains why.
     /// - During `'a`, and while a [`Retained`] taken from the borrow exists, calls through other
     ///   pointers to the object follow the rules [`as_ptr`](Self::as_ptr) describes.
     ///
