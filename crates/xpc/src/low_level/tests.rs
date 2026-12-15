@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, UnsafeCell},
     panic::{AssertUnwindSafe, catch_unwind},
+    ptr,
     rc::Rc,
     sync::{
         Arc,
@@ -21,6 +22,7 @@ use crate::{
     error::ErrorKind,
     message::{Array, Dictionary, Int64, ValueRef, lock_received},
     object::Object,
+    rc::Retained,
     tests::{in_child, run_in_child},
 };
 
@@ -400,6 +402,172 @@ fn debug_of_a_container_locks_the_received_messages_in_it() {
             .unwrap();
         assert_eq!(reply.get_as::<bool>(c"replied"), Some(true));
     }
+    client.cancel();
+    listener.cancel();
+}
+
+const DATA_VALUES: usize = 256;
+
+fn data_list() -> Retained<Array> {
+    (0..DATA_VALUES)
+        .fold(Array::builder(), |list, n| list.push(&n.to_le_bytes()[..]))
+        .build()
+}
+
+/// Has several threads read and compare `list` at once, and returns whether every read saw the
+/// bytes `data_list` sent.
+fn data_reads_race_cleanly(list: Option<ValueRef<'_>>) -> bool {
+    let Some(ValueRef::Array(list)) = list else {
+        return false;
+    };
+    let expected = data_list();
+    let threads = race_threads();
+    let barrier = SpinBarrier::new(threads);
+    thread::scope(|scope| {
+        let readers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    let bytes = list.iter().enumerate().all(|(n, value)| {
+                        matches!(value, ValueRef::Data(data) if data.as_slice() == n.to_le_bytes())
+                    });
+                    bytes && *list == *expected
+                })
+            })
+            .collect();
+        readers.into_iter().all(|reader| reader.join().unwrap())
+    })
+}
+
+#[test]
+fn threads_racing_to_read_received_data_see_its_bytes() {
+    let listener = anonymous_listener().activate(|_, event| {
+        if let Event::Peer(peer) = event {
+            let _ = peer.activate(|_, event| {
+                if let Event::Message(message) = event {
+                    let clean = data_reads_race_cleanly(message.get(c"list"));
+                    if let Some(reply) = message.create_reply() {
+                        reply
+                            .insert(c"clean", clean)
+                            .insert(c"list", data_list())
+                            .send();
+                    }
+                }
+            });
+        }
+    });
+    let client = connect_to(&listener).activate(|_, _| {});
+    let request = || Dictionary::builder().insert(c"list", data_list()).build();
+
+    for _ in 0..RACE_ROUNDS {
+        let reply = client.send_message_with_reply_sync(request()).unwrap();
+        assert_eq!(reply.get_as::<bool>(c"clean"), Some(true));
+        assert!(data_reads_race_cleanly(reply.copy().get(c"list")));
+
+        let (tx, rx) = mpsc::channel();
+        client.send_message_with_reply(request(), move |reply| {
+            let list = reply.ok().and_then(|reply| {
+                reply
+                    .iter()
+                    .find_map(|(key, value)| (key == c"list").then_some(value))
+            });
+            let _ = tx.send(data_reads_race_cleanly(list));
+        });
+        assert!(rx.recv_timeout(TIMEOUT).unwrap());
+    }
+    client.cancel();
+    listener.cancel();
+}
+
+const BYTES: &[u8] = b"bytes";
+
+fn nested() -> Retained<Dictionary> {
+    Dictionary::builder().insert(c"data", BYTES).build()
+}
+
+fn list() -> Retained<Array> {
+    Array::builder().push(BYTES).build()
+}
+
+/// Lists what doesn't hold of how libxpc vends a received message's values. `Data` stays `Sync`
+/// only if each lookup on the message unpacks a fresh copy of the value, and the values nested in
+/// it, or in a copy of the message, stay the same object.
+fn unpacking_surprises(message: &Dictionary) -> Vec<&'static str> {
+    let stable = |dict: &Dictionary| {
+        ptr::eq(
+            dict.get_object(c"data").unwrap(),
+            dict.get_object(c"data").unwrap(),
+        )
+    };
+    let mut surprises = Vec::new();
+    if !message.is_received() {
+        surprises.push("message isn't received");
+    }
+    if stable(message) {
+        surprises.push("lookups share a value");
+    }
+    match message.iter().find(|(key, _)| *key == c"data") {
+        Some((_, ValueRef::Data(data)))
+            if !ptr::addr_eq(data, message.get_object(c"data").unwrap()) => {}
+        _ => surprises.push("iteration shares a value with lookups"),
+    }
+    match message.get(c"nested") {
+        Some(ValueRef::Dictionary(nested)) if stable(nested) => {}
+        _ => surprises.push("a nested dictionary's value changes"),
+    }
+    match message.get(c"list") {
+        Some(ValueRef::Array(list))
+            if ptr::eq(list.get_object(0).unwrap(), list.get_object(0).unwrap()) => {}
+        _ => surprises.push("a nested array's value changes"),
+    }
+    if !stable(&message.copy()) {
+        surprises.push("a copy's value changes");
+    }
+    surprises
+}
+
+#[test]
+fn each_lookup_on_a_received_message_unpacks_a_fresh_value() {
+    let (server_tx, server_rx) = mpsc::channel();
+    let listener = anonymous_listener().activate(move |_, event| {
+        if let Event::Peer(peer) = event {
+            let server_tx = server_tx.clone();
+            let _ = peer.activate(move |_, event| {
+                if let Event::Message(message) = event {
+                    let _ = server_tx.send(unpacking_surprises(message));
+                    if let Some(reply) = message.create_reply() {
+                        reply
+                            .insert(c"data", BYTES)
+                            .insert(c"nested", nested())
+                            .insert(c"list", list())
+                            .send();
+                    }
+                }
+            });
+        }
+    });
+    let client = connect_to(&listener).activate(|_, _| {});
+    let request = || {
+        Dictionary::builder()
+            .insert(c"data", BYTES)
+            .insert(c"nested", nested())
+            .insert(c"list", list())
+            .build()
+    };
+
+    let reply = client.send_message_with_reply_sync(request()).unwrap();
+    assert_eq!(unpacking_surprises(&reply), Vec::<&str>::new());
+    assert_eq!(server_rx.recv_timeout(TIMEOUT).unwrap(), Vec::<&str>::new());
+
+    let (tx, rx) = mpsc::channel();
+    client.send_message_with_reply(request(), move |reply| {
+        let _ = tx.send(reply.map(unpacking_surprises));
+    });
+    assert_eq!(
+        rx.recv_timeout(TIMEOUT).unwrap().unwrap(),
+        Vec::<&str>::new()
+    );
+    assert_eq!(server_rx.recv_timeout(TIMEOUT).unwrap(), Vec::<&str>::new());
     client.cancel();
     listener.cancel();
 }

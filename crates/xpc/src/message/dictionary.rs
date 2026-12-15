@@ -20,6 +20,7 @@ use crate::{
     block::with_stack_applier_block,
     message::{
         Array, Date, Endpoint, Fd, FromValue, GetError, InsertError, Key, ToValue, Uuid, ValueRef,
+        cache_bytes,
         convert::{self, Slot},
     },
     object::{Object, non_null_or_abort},
@@ -206,8 +207,12 @@ impl Dictionary {
     pub fn get_object(&self, key: &CStr) -> Option<&Object> {
         // SAFETY: `self` is a live dictionary and `key` is a C string
         let value = unsafe { xpc_dictionary_get_value(self.as_ptr(), key.as_ptr()) };
-        // SAFETY: The dictionary holds a retain on its value for as long as `self` is borrowed
-        (!value.is_null()).then(|| unsafe { Object::from_ptr(value) })
+        (!value.is_null()).then(|| {
+            // SAFETY: The dictionary holds a retain on its value for as long as `self` is borrowed
+            let value = unsafe { Object::from_ptr(value) };
+            cache_unpacked(self.is_received(), value);
+            value
+        })
     }
 
     /// Returns true if `key` has a value.
@@ -217,7 +222,8 @@ impl Dictionary {
     #[must_use]
     #[inline]
     pub fn contains_key(&self, key: &CStr) -> bool {
-        self.get_object(key).is_some()
+        // SAFETY: `self` is a live dictionary and `key` is a C string
+        !unsafe { xpc_dictionary_get_value(self.as_ptr(), key.as_ptr()) }.is_null()
     }
 
     /// Returns the value for `key` as a `T`, or `None` if the key is missing or holds another XPC
@@ -441,10 +447,12 @@ impl Dictionary {
     ) -> ControlFlow<B> {
         let mut stop = None;
         let mut panicked = None;
+        let received = self.is_received();
         let applier = |key: &CStr, value: &Object| {
             // SAFETY: The dictionary owns its keys and values, and nothing changes it while `self`
             // is borrowed, so both live as long as `self`
             let (key, value) = unsafe { (&*ptr::from_ref(key), &*ptr::from_ref(value)) };
+            cache_unpacked(received, value);
             let result = panic::catch_unwind(AssertUnwindSafe(|| {
                 stop = f(key, value).break_value();
                 stop.is_none()
@@ -513,7 +521,11 @@ impl Dictionary {
         // SAFETY: `self` is a live dictionary
         let copy = non_null_or_abort(unsafe { xpc_copy(self.as_ptr()) });
         // SAFETY: A non-null copy of a dictionary is a new dictionary with one retain
-        unsafe { Retained::from_raw(copy) }
+        let copy: Retained<Dictionary> = unsafe { Retained::from_raw(copy) };
+
+        // A copy of a received message unpacks its values afresh
+        cache_bytes(ValueRef::from(copy.as_object()));
+        copy
     }
 
     /// Returns true for a received message, and for a reply created from one.
@@ -566,6 +578,16 @@ fn received_stripes(value: ValueRef<'_>, stripes: &mut Vec<usize>) {
             }
         }
         _ => {}
+    }
+}
+
+/// Caches the bytes of the data in `value` if it came from a received message. A lookup there
+/// unpacks a fresh copy of the value each time, so only this thread can reach it yet. Values in
+/// other dictionaries were cached when they were created.
+#[inline]
+fn cache_unpacked(received: bool, value: &Object) {
+    if received {
+        cache_bytes(ValueRef::from(value));
     }
 }
 

@@ -99,6 +99,7 @@ mod uuid;
 pub use array::{Array, ArrayBuilder, ArrayIter};
 pub use convert::{FromValue, GetError, InsertError, Key, NulInKey, NulInValue, ToValue};
 pub use data::Data;
+pub(crate) use data::cache_bytes;
 pub use date::Date;
 pub(crate) use dictionary::lock_received;
 pub use dictionary::{Dictionary, DictionaryBuilder, DictionaryIter, ReplyBuilder};
