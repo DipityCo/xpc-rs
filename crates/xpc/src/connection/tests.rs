@@ -14,7 +14,7 @@ use super::{Listener, PeerConnection, on_incoming, on_message};
 #[cfg(feature = "macos-14-4")]
 use crate::message::{self, Bool};
 use crate::{
-    error::{Error, ErrorKind},
+    error::{Error, ErrorKind, ReplyError},
     low_level::{Event, InactiveConnection, anonymous_listener},
     message::{Data, Dictionary, Int64, ValueRef},
     rc::Retained,
@@ -1466,4 +1466,225 @@ fn invalidation_reasons_appear_once_invalid() {
     client.cancel();
     let reason = rx.recv_timeout(TIMEOUT).unwrap();
     assert!(reason.is_some_and(|reason| !reason.is_empty()));
+}
+
+fn request(n: i64, reply: bool) -> Retained<Dictionary> {
+    Dictionary::builder()
+        .insert(c"n", n)
+        .insert(c"reply", reply)
+        .build()
+}
+
+/// Replies with `n` to each request that sets `reply`, and holds the others unanswered. Sends
+/// each request's `n` to the receiver as it arrives.
+fn selective_listener() -> (Listener, mpsc::Receiver<i64>) {
+    let (tx, rx) = mpsc::channel();
+    let listener = Listener::start(anonymous_listener(), move |peer| {
+        if let Ok(peer) = peer {
+            let tx = tx.clone();
+            let mut held = Vec::new();
+            peer.activate(move |_, message| {
+                let Ok(request) = message else {
+                    return;
+                };
+                let n = request.get_as::<i64>(c"n").unwrap();
+                let _ = tx.send(n);
+                // A reply builder dropped unsent would interrupt the request
+                if request.get_as::<bool>(c"reply") == Some(true) {
+                    request.create_reply().unwrap().insert(c"n", n).send();
+                } else {
+                    held.push(request.to_owned());
+                }
+            })
+            .detach();
+        }
+    });
+    (listener, rx)
+}
+
+fn echoed_n(reply: &Dictionary) -> Option<i64> {
+    match reply.get(c"echo")? {
+        ValueRef::Dictionary(echo) => echo.get_as::<i64>(c"n"),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_timed_request_gets_its_reply() {
+    let (listener, _) = selective_listener();
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+
+    let reply = client
+        .send_message_with_reply_timeout(request(1, true), TIMEOUT)
+        .unwrap();
+    assert_eq!(reply.get_as::<i64>(c"n"), Some(1));
+    let reply = client
+        .sender()
+        .send_message_with_reply_timeout(request(2, true), Duration::MAX)
+        .unwrap();
+    assert_eq!(reply.get_as::<i64>(c"n"), Some(2));
+}
+
+#[test]
+fn a_timed_request_without_a_reply_times_out_and_leaves_the_connection_open() {
+    let (listener, received) = selective_listener();
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+
+    let timeout = Duration::from_millis(100);
+    let start = Instant::now();
+    let result = client.send_message_with_reply_timeout(request(1, false), timeout);
+    assert!(matches!(result, Err(ReplyError::TimedOut)));
+    assert!(start.elapsed() >= timeout);
+    assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), 1);
+
+    // A zero timeout still sends the request
+    let result = client.send_message_with_reply_timeout(request(2, false), Duration::ZERO);
+    assert!(matches!(result, Err(ReplyError::TimedOut)));
+    assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), 2);
+
+    let reply = client
+        .send_message_with_reply_timeout(request(3, true), TIMEOUT)
+        .unwrap();
+    assert_eq!(reply.get_as::<i64>(c"n"), Some(3));
+}
+
+#[test]
+fn a_reply_after_the_timeout_is_dropped() {
+    let listener = slow_replying_listener(Duration::from_millis(200));
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+
+    let result =
+        client.send_message_with_reply_timeout(request(1, true), Duration::from_millis(20));
+    assert!(matches!(result, Err(ReplyError::TimedOut)));
+    // The first reply arrives during this wait and goes nowhere
+    let reply = client
+        .send_message_with_reply_timeout(request(2, true), TIMEOUT)
+        .unwrap();
+    assert_eq!(echoed_n(&reply), Some(2));
+}
+
+#[test]
+fn a_connection_error_ends_a_timed_wait_at_once() {
+    let listener = Listener::start(anonymous_listener(), |peer| {
+        if let Ok(peer) = peer {
+            peer.activate(|_, message| {
+                if let Ok(request) = message {
+                    drop(request.create_reply());
+                }
+            })
+            .detach();
+        }
+    });
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+    let long = Duration::from_secs(60);
+
+    let start = Instant::now();
+    let Err(ReplyError::Connection(error)) =
+        client.send_message_with_reply_timeout(message(), long)
+    else {
+        panic!("expected a connection error");
+    };
+    assert_eq!(error.kind(), ErrorKind::ConnectionInterrupted);
+    assert!(start.elapsed() < TIMEOUT);
+
+    let sender = client.sender();
+    drop(client);
+    let Err(ReplyError::Connection(error)) =
+        sender.send_message_with_reply_timeout(message(), long)
+    else {
+        panic!("expected a connection error");
+    };
+    assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
+    assert!(start.elapsed() < TIMEOUT);
+}
+
+#[test]
+fn cancelling_the_connection_ends_a_timed_wait() {
+    let (listener, received) = selective_listener();
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+
+    let start = Instant::now();
+    let result = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            client.send_message_with_reply_timeout(request(1, false), Duration::from_secs(60))
+        });
+        assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), 1);
+        client.cancel();
+        waiting.join().unwrap()
+    });
+    let Err(ReplyError::Connection(error)) = result else {
+        panic!("expected a connection error");
+    };
+    assert_eq!(error.kind(), ErrorKind::ConnectionInvalid);
+    assert!(start.elapsed() < TIMEOUT);
+}
+
+#[test]
+fn concurrent_timed_requests_keep_their_own_deadlines() {
+    let delay = Duration::from_secs(1);
+    let listener = slow_replying_listener(delay);
+    let client = PeerConnection::start(listener.connect(), |_, _| {});
+
+    let start = Instant::now();
+    let timed = |n, timeout| {
+        let result = client.send_message_with_reply_timeout(request(n, true), timeout);
+        (result, start.elapsed())
+    };
+    let ((short, short_took), (long, long_took)) = std::thread::scope(|scope| {
+        let short = scope.spawn(|| timed(1, Duration::from_millis(100)));
+        let long = scope.spawn(|| timed(2, TIMEOUT));
+        (short.join().unwrap(), long.join().unwrap())
+    });
+    assert!(matches!(short, Err(ReplyError::TimedOut)));
+    assert!(short_took < delay);
+    assert_eq!(echoed_n(&long.unwrap()), Some(2));
+    assert!(long_took >= delay);
+}
+
+#[test]
+fn a_received_request_can_be_forwarded_with_a_timed_send() {
+    let backend_listener = replying_listener();
+    let backend = Arc::new(PeerConnection::start(backend_listener.connect(), |_, _| {}));
+    let front = Listener::start(anonymous_listener(), move |peer| {
+        if let Ok(peer) = peer {
+            let backend = backend.clone();
+            peer.activate(move |_, message| {
+                let Ok(request) = message else {
+                    return;
+                };
+                let forwarded = backend
+                    .send_message_with_reply_timeout(request, TIMEOUT)
+                    .unwrap();
+                if let Some(reply) = request.create_reply() {
+                    reply.insert(c"backend", &forwarded).send();
+                }
+            })
+            .detach();
+        }
+    });
+    let client = PeerConnection::start(front.connect(), |_, _| {});
+
+    let reply = client
+        .send_message_with_reply_timeout(message(), TIMEOUT)
+        .unwrap();
+    let Some(ValueRef::Dictionary(backend)) = reply.get(c"backend") else {
+        panic!("expected the backend's reply under \"backend\"");
+    };
+    assert_eq!(echoed_hello(backend), Some(b"hi".to_vec()));
+}
+
+#[test]
+fn a_timed_request_from_a_handler_on_its_connection_gets_its_reply() {
+    let listener = replying_listener();
+    let (tx, rx) = mpsc::channel();
+    let client = PeerConnection::start(listener.connect(), move |conn, event| {
+        if event.is_ok() {
+            let reply = conn.send_message_with_reply_timeout(message(), TIMEOUT);
+            let _ = tx.send(reply.ok().as_deref().and_then(echoed_hello));
+        }
+    });
+
+    // The peer echoes this back, which runs the handler
+    client.send_message(message());
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), Some(b"hi".to_vec()));
 }

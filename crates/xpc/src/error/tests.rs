@@ -5,7 +5,7 @@ use libxpc_sys::{
     _xpc_error_termination_imminent,
 };
 
-use super::{Error, ErrorKind};
+use super::{Error, ErrorKind, ReplyError};
 use crate::{message::Dictionary, object::Object};
 
 #[test]
@@ -74,4 +74,23 @@ fn connection_invalid_is_the_invalid_global() {
 fn from_global_checks_the_type() {
     let dict = crate::message::Dictionary::builder().build();
     let _ = unsafe { Error::from_global(dict.as_object()) };
+}
+
+#[test]
+fn a_reply_error_shows_its_cause() {
+    let error = Error::connection_invalid();
+    let reply_error = ReplyError::from(error);
+    assert!(matches!(reply_error, ReplyError::Connection(e) if e.kind() == error.kind()));
+    assert_eq!(reply_error.to_string(), "failed to receive the reply");
+    let source = std::error::Error::source(&reply_error).unwrap();
+    assert_eq!(
+        source.downcast_ref::<Error>().map(Error::kind),
+        Some(ErrorKind::ConnectionInvalid)
+    );
+
+    assert_eq!(
+        ReplyError::TimedOut.to_string(),
+        "timed out waiting for the reply"
+    );
+    assert!(std::error::Error::source(&ReplyError::TimedOut).is_none());
 }
