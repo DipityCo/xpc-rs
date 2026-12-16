@@ -7,15 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.2.0](https://github.com/DipityCo/xpc-rs/compare/libxpc-sys-v0.1.0...libxpc-sys-v0.2.0) - 2026-12-16
-
-### Added
-
-- [**breaking**] gate libxpc APIs newer than macOS 11 behind macos-* features
+## [0.1.1](https://github.com/DipityCo/xpc-rs/compare/libxpc-sys-v0.1.0...libxpc-sys-v0.1.1) - 2026-12-16
 
 ### Other
 
-- restore libxpc-sys's crate docs to their 0.1.0 text
 - relicense under MIT OR Apache-2.0
 
 ## [0.1.0](https://github.com/DipityCo/xpc-rs/releases/tag/libxpc-sys-v0.1.0) - 2026-12-06
