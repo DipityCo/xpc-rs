@@ -30,10 +30,11 @@ use std::{
     fmt,
     hash::{Hash, Hasher},
     io,
+    time::Duration,
 };
 
 use crate::{
-    error::{Error, ErrorKind},
+    error::{Error, ErrorKind, ReplyError},
     low_level::{
         ClosedFlag, Connection, Event, InactiveConnection, InactiveListener, ListenerConnection,
     },
@@ -249,6 +250,10 @@ impl PeerConnection {
     /// Sends `dict` and blocks until the reply arrives. Calling it from a handler on this
     /// connection can deadlock.
     ///
+    /// The wait has no bound. libxpc avoids priority inversion while it waits, which
+    /// [`send_message_with_reply_timeout`](Self::send_message_with_reply_timeout) gives up to bound
+    /// the wait.
+    ///
     /// This corresponds to
     /// [`xpc_connection_send_message_with_reply_sync`](libxpc_sys::xpc_connection_send_message_with_reply_sync).
     ///
@@ -262,6 +267,63 @@ impl PeerConnection {
         T: AsRef<Dictionary>,
     {
         self.conn.send_message_with_reply_sync(dict)
+    }
+
+    /// Sends `dict` and blocks until the reply arrives or `timeout` passes.
+    ///
+    /// The timeout bounds the wait for the reply, counted from the call. Sending `dict` isn't
+    /// interrupted, and a reply that arrives right at the deadline may still be returned.
+    ///
+    /// Timing out ends the wait, not the request. The peer may still receive `dict` and act on it,
+    /// so retrying a request with side effects after a timeout can make it happen twice. The
+    /// connection stays open, and the caller decides whether to cancel it. libxpc can't withdraw a
+    /// reply handler, so it keeps a small one for each timed-out request until the reply arrives
+    /// or the connection closes. A reply that arrives after the timeout is released.
+    ///
+    /// A zero timeout still sends `dict`, then returns without waiting, with a reply only if one
+    /// is already there. A received message is
+    /// copied before it's sent, as [`send_message_with_reply_sync`](Self::send_message_with_reply_sync)
+    /// does, so it can still be answered.
+    ///
+    /// Unlike `send_message_with_reply_sync`, it can be called from a handler on this connection.
+    /// If the reply handler can't run while that handler waits, the call times out instead of
+    /// deadlocking, unless the timeout is [`Duration::MAX`]. In testing, libxpc has run reply
+    /// handlers while the connection's handler waited, so the reply arrived.
+    ///
+    /// Unlike `send_message_with_reply_sync`, the wait doesn't avoid priority inversion, so that
+    /// method remains the better choice when an unbounded wait is acceptable.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReplyError::Connection`] with the error that kept the reply from arriving, as
+    /// soon as it arrives, or [`ReplyError::TimedOut`] if `timeout` passes first.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// use xpc::{connection::PeerConnection, error::ReplyError, message::Dictionary};
+    ///
+    /// let connection = PeerConnection::connect(c"com.example.approver", |_, _| {});
+    /// let request = Dictionary::builder().insert(c"action", c"delete").build();
+    /// match connection.send_message_with_reply_timeout(&request, Duration::from_secs(8)) {
+    ///     Ok(reply) => println!("{reply:?}"),
+    ///     // The peer may still delete, so a retry must not assume it didn't
+    ///     Err(ReplyError::TimedOut) => eprintln!("no answer yet"),
+    ///     Err(e) => eprintln!("{e}"),
+    /// }
+    /// ```
+    #[inline]
+    pub fn send_message_with_reply_timeout<T>(
+        &self,
+        dict: T,
+        timeout: Duration,
+    ) -> Result<Retained<Dictionary>, ReplyError>
+    where
+        T: AsRef<Dictionary>,
+    {
+        timeout::send_with_reply_timeout(&self.conn, dict.as_ref(), timeout)
     }
 
     /// Calls `barrier` on XPC's queue once every message sent before it has gone out.
@@ -556,6 +618,25 @@ impl Sender {
         T: AsRef<Dictionary>,
     {
         self.conn.send_message_with_reply_sync(dict)
+    }
+
+    /// Sends `dict` and blocks until the reply arrives or `timeout` passes, as
+    /// [`PeerConnection::send_message_with_reply_timeout`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReplyError::Connection`] with the error that kept the reply from arriving, as
+    /// soon as it arrives, or [`ReplyError::TimedOut`] if `timeout` passes first.
+    #[inline]
+    pub fn send_message_with_reply_timeout<T>(
+        &self,
+        dict: T,
+        timeout: Duration,
+    ) -> Result<Retained<Dictionary>, ReplyError>
+    where
+        T: AsRef<Dictionary>,
+    {
+        timeout::send_with_reply_timeout(&self.conn, dict.as_ref(), timeout)
     }
 
     /// Calls `barrier` once every message sent before it has gone out, as
@@ -1220,6 +1301,7 @@ mod lightweight;
 mod requirement;
 #[cfg(feature = "stream")]
 pub mod stream;
+mod timeout;
 
 #[cfg(feature = "macos-14-4")]
 pub use entitlement::EntitlementValue;

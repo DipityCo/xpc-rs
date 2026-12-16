@@ -127,6 +127,44 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Why [`send_message_with_reply_timeout`](crate::connection::PeerConnection::send_message_with_reply_timeout)
+/// returned no reply.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum ReplyError {
+    /// The error that kept the reply from arriving, as
+    /// [`send_message_with_reply_sync`](crate::connection::PeerConnection::send_message_with_reply_sync)
+    /// returns it.
+    Connection(Error),
+    /// The timeout passed before the reply arrived.
+    TimedOut,
+}
+
+impl From<Error> for ReplyError {
+    #[inline]
+    fn from(error: Error) -> Self {
+        Self::Connection(error)
+    }
+}
+
+impl fmt::Display for ReplyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Connection(_) => f.write_str("failed to receive the reply"),
+            Self::TimedOut => f.write_str("timed out waiting for the reply"),
+        }
+    }
+}
+
+impl std::error::Error for ReplyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Connection(error) => Some(error),
+            Self::TimedOut => None,
+        }
+    }
+}
+
 #[cfg(test)]
 #[expect(
     clippy::undocumented_unsafe_blocks,
