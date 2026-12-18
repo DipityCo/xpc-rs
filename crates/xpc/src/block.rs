@@ -1,3 +1,5 @@
+#[cfg(debug_assertions)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     cell::{Cell, UnsafeCell},
     ffi::{CStr, c_char, c_int, c_ulong, c_void},
@@ -267,6 +269,41 @@ fn abort_on_panic(f: impl FnOnce()) {
 fn abort_if_panicked(result: &thread::Result<()>) {
     if result.is_err() {
         abort();
+    }
+}
+
+/// Lets an event handler block run a `FnMut`. Debug builds panic if two calls overlap, which
+/// aborts the process.
+pub(crate) struct Serial<F> {
+    handler: UnsafeCell<F>,
+    #[cfg(debug_assertions)]
+    running: AtomicBool,
+}
+
+impl<F: FnMut(&Object)> Serial<F> {
+    #[inline]
+    pub(crate) fn new(handler: F) -> Self {
+        Self {
+            handler: UnsafeCell::new(handler),
+            #[cfg(debug_assertions)]
+            running: AtomicBool::new(false),
+        }
+    }
+
+    /// # Safety
+    ///
+    /// No other call may run at the same time.
+    #[inline]
+    pub(crate) unsafe fn call(&self, event: &Object) {
+        #[cfg(debug_assertions)]
+        assert!(
+            !self.running.swap(true, Ordering::Acquire),
+            "an event handler ran while another call to it was running"
+        );
+        // SAFETY: The caller guarantees this is the only access
+        unsafe { (*self.handler.get())(event) };
+        #[cfg(debug_assertions)]
+        self.running.store(false, Ordering::Release);
     }
 }
 

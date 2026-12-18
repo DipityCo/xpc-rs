@@ -189,3 +189,26 @@ fn a_copied_applier_passes_each_entry_and_continues() {
     assert_eq!(seen.load(Ordering::SeqCst), 35);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "an event handler ran while another call to it was running")]
+#[expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "the test breaks `Serial::call`'s contract on purpose"
+)]
+fn overlapping_handler_calls_panic_in_debug_builds() {
+    use std::{cell::Cell, rc::Rc};
+
+    use super::Serial;
+
+    type Handler = Box<dyn FnMut(&Object)>;
+
+    let this: Rc<Cell<*const Serial<Handler>>> = Rc::new(Cell::new(std::ptr::null()));
+    let inner = this.clone();
+    let serial = Serial::new(
+        Box::new(move |event: &Object| unsafe { (*inner.get()).call(event) }) as Handler,
+    );
+    this.set(&raw const serial);
+    unsafe { serial.call(Int64::new(1).as_object()) };
+}
