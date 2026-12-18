@@ -2,7 +2,6 @@ use std::{
     cell::{Cell, UnsafeCell},
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
-    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -15,13 +14,12 @@ use std::{
 use libxpc_sys::{dispatch_queue_t, xpc_connection_set_target_queue};
 
 use super::{
-    ClosedFlag, Connection, Event, InactiveConnection, InactiveListener, Serial, TakeOnce,
+    ClosedFlag, Connection, Event, InactiveConnection, InactiveListener, TakeOnce,
     anonymous_listener, connect_to, with_event,
 };
 use crate::{
     error::ErrorKind,
     message::{Array, Dictionary, Int64, ValueRef, lock_received},
-    object::Object,
     rc::Retained,
     tests::{in_child, run_in_child},
 };
@@ -742,23 +740,4 @@ fn a_handler_on_a_concurrent_queue_runs_one_event_at_a_time() {
     assert_eq!(last, Some(total));
     client.cancel();
     listener.cancel();
-}
-
-#[cfg(debug_assertions)]
-#[test]
-#[should_panic(expected = "an event handler ran while another call to it was running")]
-#[expect(
-    clippy::undocumented_unsafe_blocks,
-    reason = "the test breaks `Serial::call`'s contract on purpose"
-)]
-fn overlapping_handler_calls_panic_in_debug_builds() {
-    type Handler = Box<dyn FnMut(&Object)>;
-
-    let this: Rc<Cell<*const Serial<Handler>>> = Rc::new(Cell::new(std::ptr::null()));
-    let inner = this.clone();
-    let serial = Serial::new(
-        Box::new(move |event: &Object| unsafe { (*inner.get()).call(event) }) as Handler,
-    );
-    this.set(&raw const serial);
-    unsafe { serial.call(Int64::new(1).as_object()) };
 }

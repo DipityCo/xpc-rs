@@ -28,6 +28,8 @@
 //!   [`LightweightRequirement`](connection::LightweightRequirement) combines code-signing facts
 //!   and entitlement checks into one requirement.
 //! - Transactions that keep a service from counting as idle while it works: [`service`]
+//! - Launch events, such as a USB device appearing, for the launchd job that lists them:
+//!   [`event_stream`]
 //!
 //! ## Callbacks or streams
 //!
@@ -95,7 +97,7 @@
 //!
 //! ## Crate features
 //!
-//! - `stream`, on by default, enables [`connection::stream`].
+//! - `stream`, on by default, enables [`connection::stream`] and [`event_stream::stream`].
 //! - `serde` enables [`message::serde`], which converts serde types to and from dictionaries.
 //! - The `macos-*` features enable the wrappers for libxpc APIs that their macOS release
 //!   introduced, as [Supported macOS versions](#supported-macos-versions) describes.
@@ -133,6 +135,8 @@ mod block;
 pub mod connection;
 #[expect(unsafe_code, reason = "reads libxpc's error objects")]
 pub mod error;
+#[expect(unsafe_code, reason = "sets libxpc's event stream handlers")]
+pub mod event_stream;
 #[expect(unsafe_code, reason = "calls libxpc's connection functions")]
 mod low_level;
 #[expect(unsafe_code, reason = "calls libxpc's value functions")]

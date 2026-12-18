@@ -64,10 +64,11 @@ jobs:
       # macOS 11.0 with none
       - run: cargo hack test -p xpc --feature-powerset --exclude-features default
 
-  # The entitlement checks need a peer that holds entitlements, so this signs the test binary with
-  # them. `cargo test` skips that target unless it's named.
-  entitlements:
-    name: entitlements (${{ matrix.os }})
+  # These tests run only when named. The entitlement checks need a peer that holds
+  # entitlements, so this signs that test binary with them. The launch event test loads a launchd
+  # job into the user's domain.
+  integration:
+    name: integration (${{ matrix.os }})
     needs: plan
     strategy:
       fail-fast: false
@@ -86,7 +87,12 @@ jobs:
       - run: >-
           codesign -s - -f -i xpc-entitlement-tests
           --entitlements crates/xpc/tests/entitlements.plist "$BIN"
-      - run: '"$BIN"'
+      - name: Run the entitlement tests
+        run: '"$BIN"'
+      # Runs even when the entitlement tests fail, so one run reports both
+      - name: Run the launch event test
+        if: success() || failure()
+        run: cargo test -p xpc --test launch_events
 
   lint:
     runs-on: ubuntu-latest
@@ -111,16 +117,22 @@ jobs:
       - run: cargo fmt --manifest-path examples/counter/Cargo.toml --check
       - run: cargo fmt --manifest-path crates/libxpc-sys/generate/Cargo.toml --check
       - run: cargo clippy --workspace --all-targets --target aarch64-apple-darwin
+      # Release builds leave out the debug-only checks, so the code must compile without them too
+      - run: cargo clippy -p xpc --all-targets --all-features --release --target aarch64-apple-darwin
       # Gated items cross features, such as `stream` with `macos-12`, so a helper with the wrong
       # `cfg` shows up as unused code only in some combinations
       - run: >-
           cargo hack clippy -p xpc --feature-powerset --exclude-features default --all-targets
           --target aarch64-apple-darwin
-      # `--all-targets` leaves out the entitlement tests, which run only when named
+      # `--all-targets` leaves out the entitlement and launch event tests, which run only when named
       - run: >-
           cargo clippy -p xpc --test entitlements --features macos-14-4
           --target aarch64-apple-darwin
       - run: cargo clippy -p xpc --test entitlements --all-features --target aarch64-apple-darwin
+      - run: >-
+          cargo clippy -p xpc --test launch_events --no-default-features
+          --target aarch64-apple-darwin
+      - run: cargo clippy -p xpc --test launch_events --all-features --target aarch64-apple-darwin
       - run: >-
           cargo clippy --manifest-path examples/counter/Cargo.toml --all-targets
           --target aarch64-apple-darwin
@@ -245,7 +257,7 @@ jobs:
   # The one required check. It passes when every job passed or was skipped for this run.
   ci:
     if: always()
-    needs: [plan, test, entitlements, lint, coverage, thread-sanitizer, docs-rs, bindings]
+    needs: [plan, test, integration, lint, coverage, thread-sanitizer, docs-rs, bindings]
     runs-on: ubuntu-latest
     steps:
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
