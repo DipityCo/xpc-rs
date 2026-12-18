@@ -43,7 +43,7 @@ use libxpc_sys::{
 };
 
 use crate::{
-    block::{with_stack_block, with_stack_void_block},
+    block::{Serial, with_stack_block, with_stack_void_block},
     error::Error,
     message::{Dictionary, Endpoint},
     object::{Object, Ty},
@@ -742,41 +742,6 @@ impl Event<'_> {
 fn with_event(object: &Object, f: impl FnOnce(Event<'_>)) {
     if let Some(event) = Event::from_object(object) {
         f(event);
-    }
-}
-
-/// Lets an event handler block run a `FnMut`. Debug builds panic if two calls overlap, which
-/// aborts the process.
-struct Serial<F> {
-    handler: UnsafeCell<F>,
-    #[cfg(debug_assertions)]
-    running: AtomicBool,
-}
-
-impl<F: FnMut(&Object)> Serial<F> {
-    #[inline]
-    fn new(handler: F) -> Self {
-        Self {
-            handler: UnsafeCell::new(handler),
-            #[cfg(debug_assertions)]
-            running: AtomicBool::new(false),
-        }
-    }
-
-    /// # Safety
-    ///
-    /// No other call may run at the same time.
-    #[inline]
-    unsafe fn call(&self, event: &Object) {
-        #[cfg(debug_assertions)]
-        assert!(
-            !self.running.swap(true, Ordering::Acquire),
-            "an event handler ran while another call to it was running"
-        );
-        // SAFETY: The caller guarantees this is the only access
-        unsafe { (*self.handler.get())(event) };
-        #[cfg(debug_assertions)]
-        self.running.store(false, Ordering::Release);
     }
 }
 

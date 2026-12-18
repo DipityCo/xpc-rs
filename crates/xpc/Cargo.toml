@@ -22,7 +22,7 @@ all-features = true
 
 [features]
 default = ["stream"]
-# Async `PeerConnection` and `Listener` streams on top of the callback API
+# Async `PeerConnection`, `Listener` and launch event streams on top of the callback API
 stream = ["dep:futures-channel", "dep:futures-core"]
 # Conversions between serde types and XPC dictionaries in `message::serde`
 serde = ["dep:serde_core", "dep:serde"]
@@ -54,6 +54,12 @@ serde_json = "1"
 [[test]]
 name = "entitlements"
 required-features = ["macos-14-4"]
+test = false
+
+# It loads a launchd job into the user's domain, so it runs only when named, as CI does
+[[test]]
+name = "launch_events"
+harness = false
 test = false
 
 [lints.rust]
